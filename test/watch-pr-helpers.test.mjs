@@ -126,6 +126,7 @@ test("gh-client revalidates single-page REST reads with If-None-Match ETags and 
     writeFileSync(fakeGh, `#!${process.execPath}
 import { appendFileSync, readFileSync, writeFileSync } from "node:fs";
 const argv = process.argv.slice(2);
+if (argv[0] === "auth" && argv[1] === "token") process.exit(1);
 appendFileSync(${JSON.stringify(logFile)}, JSON.stringify(argv) + "\\n");
 const queue = JSON.parse(readFileSync(${JSON.stringify(queueFile)}, "utf8"));
 const next = queue.shift();

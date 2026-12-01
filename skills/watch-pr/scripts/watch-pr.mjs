@@ -174,65 +174,69 @@ async function main(argv, env) {
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   const seen = new Set();
   let progress = null;
-  for (;;) {
-    let view;
-    let outcome;
-    try {
-      view = await observe();
-      if (view.waitingForHead) {
-        if (once || timedOut()) {
-          process.stdout.write([
-            `BLOCKED: ${once ? "not ready" : `timed out after ${timeout} s`}; waiting for: the head to reach ${shortSha}`,
-            `pr: ${view.facts.url}`,
-          ].join("\n").concat("\n"));
-          return EXIT.timeout;
+  try {
+    for (;;) {
+      let view;
+      let outcome;
+      try {
+        view = await observe();
+        if (view.waitingForHead) {
+          if (once || timedOut()) {
+            process.stdout.write([
+              `BLOCKED: ${once ? "not ready" : `timed out after ${timeout} s`}; waiting for: the head to reach ${shortSha}`,
+              `pr: ${view.facts.url}`,
+            ].join("\n").concat("\n"));
+            return EXIT.timeout;
+          }
+          const line = `waiting for the head to reach ${shortSha}: now ${view.facts.head.slice(0, 7)}`;
+          if (line !== progress) log(line);
+          progress = line;
+          backoff.reset();
+          await sleep();
+          continue;
         }
-        const line = `waiting for the head to reach ${shortSha}: now ${view.facts.head.slice(0, 7)}`;
-        if (line !== progress) log(line);
-        progress = line;
+        outcome = assess(view, { firstLook: !once && !seen.has(view.facts.head) });
+        // A push during the reads would make READY describe a commit that is no longer the head.
+        if (outcome.kind === "ready" && (await github.head(pr)) !== view.facts.head) continue;
+        seen.add(view.facts.head);
         backoff.reset();
-        await sleep();
-        continue;
-      }
-      outcome = assess(view, { firstLook: !once && !seen.has(view.facts.head) });
-      // A push during the reads would make READY describe a commit that is no longer the head.
-      if (outcome.kind === "ready" && (await github.head(pr)) !== view.facts.head) continue;
-      seen.add(view.facts.head);
-      backoff.reset();
-    } catch (error) {
-      if (!(error instanceof QueryError)) throw error;
-      if (error.rateLimit) {
-        const decision = backoff.onRateLimit(error.rateLimit, { once, timedOut: timedOut(), timeout });
+      } catch (error) {
+        if (!(error instanceof QueryError)) throw error;
+        if (error.rateLimit) {
+          const decision = backoff.onRateLimit(error.rateLimit, { once, timedOut: timedOut(), timeout });
+          if (decision.action === "abort") {
+            return queryBlocked(EXIT[decision.kind], decision.message);
+          }
+          const wake = elapsed() + decision.waitSeconds;
+          log(`${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`);
+          await waitUntilElapsed(wake, { elapsed, remaining });
+          if (timedOut()) {
+            return queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${decision.description}`);
+          }
+          continue;
+        }
+        const decision = backoff.onFailure(error, { once, timedOut: timedOut(), timeout });
         if (decision.action === "abort") {
           return queryBlocked(EXIT[decision.kind], decision.message);
         }
-        const wake = elapsed() + decision.waitSeconds;
-        log(`${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`);
-        await waitUntilElapsed(wake, { elapsed, remaining });
-        if (timedOut()) {
-          return queryBlocked(EXIT.timeout, `timed out after ${timeout} s; ${decision.description}`);
-        }
+        log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
+        await sleep();
         continue;
       }
-      const decision = backoff.onFailure(error, { once, timedOut: timedOut(), timeout });
-      if (decision.action === "abort") {
-        return queryBlocked(EXIT[decision.kind], decision.message);
+      if (outcome.kind === "waiting" && (once || timedOut())) {
+        outcome = stillWaiting(outcome.waiting, once ? "not ready" : `timed out after ${timeout} s`);
       }
-      log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
+      if (outcome.kind !== "waiting") {
+        process.stdout.write(render(view, outcome));
+        return outcome.exitCode;
+      }
+      const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
+      if (line !== progress) log(line);
+      progress = line;
       await sleep();
-      continue;
     }
-    if (outcome.kind === "waiting" && (once || timedOut())) {
-      outcome = stillWaiting(outcome.waiting, once ? "not ready" : `timed out after ${timeout} s`);
-    }
-    if (outcome.kind !== "waiting") {
-      process.stdout.write(render(view, outcome));
-      return outcome.exitCode;
-    }
-    const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
-    if (line !== progress) log(line);
-    progress = line;
-    await sleep();
+  } finally {
+    client.close();
   }
 }
 
