@@ -7003,10 +7003,10 @@ index 0000000000000000000000000000000000000000..c8760d677a95d1b6bf40fd16ba391eb8
 +}
 diff --git a/skills/watch-pr/scripts/gh-client.mjs b/skills/watch-pr/scripts/gh-client.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..7eeb35b6c710f7416beba4bf7ba8230d9a13f065
+index 0000000000000000000000000000000000000000..d2eb3a16a51769e34d7a65e35fde0336c90f6b09
 --- /dev/null
 +++ b/skills/watch-pr/scripts/gh-client.mjs
-@@ -0,0 +1,875 @@
+@@ -0,0 +1,877 @@
 +// Shared zero-dependency GitHub API client, environment sanitizer, and
 +// rate-limit backoff helpers for watch-pr tools (`watch-pr.mjs`, `pr-threads.mjs`,
 +// and `watch-run.mjs`).
@@ -7156,10 +7156,12 @@ index 0000000000000000000000000000000000000000..7eeb35b6c710f7416beba4bf7ba8230d
 +    ? headerTime(headers.get("x-ratelimit-reset")) : undefined;
 +  const after = retryAfterTime(headers.get("retry-after"), now);
 +  const messages = [body?.message, ...graphqlErrors.map((error) => error.message)];
-+  const secondary = messages.some((message) => /\bsecondary rate limit\b/i.test(message ?? ""));
++  const primaryMessage = /^API rate limit exceeded\b/i.test(body?.message ?? "");
++  const secondary = messages.some((message) => /\b(?:secondary rate limit|abuse detection)\b/i.test(message ?? "")) ||
++    ((status === 403 || status === 429) && after !== undefined && reset === undefined && !primaryMessage);
 +  // A plain 403 can also mean insufficient permissions, even when quota is low.
 +  const quotaError = graphqlErrors.some((error) => error.type === "RATE_LIMITED") ||
-+    /^API rate limit exceeded\b/i.test(body?.message ?? "") || status === 429;
++    primaryMessage || status === 429;
 +  if (!secondary && !quotaError) return;
 +  if (!secondary && reset === undefined && after === undefined) return;
 +  const kind = secondary ? "secondary" : reset !== undefined ? "primary" : null;
@@ -7610,7 +7612,7 @@ index 0000000000000000000000000000000000000000..7eeb35b6c710f7416beba4bf7ba8230d
 +    const hasTerminalGraphqlError = graphqlErrors.some((error) =>
 +      ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
 +    const isTerminalHttpClientError = !rateLimit &&
-+      [400, 403, 404, 410, 422].includes(response.status);
++      [400, 404, 410, 422].includes(response.status);
 +    const retryable = !hasTerminalGraphqlError && !isTerminalHttpClientError;
 +    return new QueryError(
 +      `GitHub API ${label} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,

@@ -13,6 +13,7 @@ import { gzipSync } from "node:zlib";
 import {
   QueryError,
   createGhClient,
+  createRateLimitBackoff,
   rateLimitOf,
   readTogether,
   samlSsoOf,
@@ -421,6 +422,16 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
       sendJson(res, 429, { message: "Too Many Requests" }, { "Retry-After": retryDate });
       return;
     }
+    if (req.url === "/repos/workos/app/abuse-403") {
+      sendJson(res, 403, {
+        message: "You have triggered an abuse detection mechanism and have been temporarily blocked from content creation.",
+      }, { "Retry-After": "60" });
+      return;
+    }
+    if (req.url === "/repos/workos/app/unrecognized-403") {
+      sendJson(res, 403, { message: "Resource not accessible by personal access token" });
+      return;
+    }
     if (req.url === "/repos/workos/app/saml") {
       sendJson(res, 403, {
         message: "Resource protected by organization SAML enforcement. You must grant your Personal Access token access to this organization.",
@@ -483,7 +494,45 @@ test("HTTPS rate limits keep REST vs GraphQL quotas distinct and SAML 403 / X-Gi
   await assert.rejects(
     () => client.rest("repos/workos/app/retry-after-date", { paginate: false }),
     (error) => error instanceof QueryError && error.retryable &&
+      error.rateLimit?.kind === "secondary" &&
       error.rateLimit?.notBefore === Date.parse(retryDate),
+  );
+
+  // GitHub abuse-detection 403 with Retry-After is classified as secondary rate limit and retries with backoff.
+  const beforeAbuse = Date.now();
+  let abuseError;
+  await assert.rejects(
+    () => client.rest("repos/workos/app/abuse-403", { paginate: false }),
+    (error) => {
+      abuseError = error;
+      return error instanceof QueryError &&
+        error.retryable &&
+        error.status === 403 &&
+        error.rateLimit?.kind === "secondary" &&
+        error.rateLimit?.notBefore >= beforeAbuse + 59_000 &&
+        error.rateLimit?.notBefore <= beforeAbuse + 65_000;
+    },
+  );
+  const backoff = createRateLimitBackoff({ interval: 30, now: () => beforeAbuse });
+  const wait = backoff.onRateLimit(abuseError.rateLimit);
+  assert.equal(wait.action, "wait");
+  assert.ok(wait.waitSeconds >= 59 && wait.waitSeconds <= 65);
+
+  // Any non-SAML 403 carrying Retry-After is also classified as a secondary rate limit.
+  assert.deepEqual(
+    rateLimitOf({ status: 403, headers: new Map([["retry-after", "45"]]), body: { message: "Forbidden" } }, [], beforeAbuse),
+    { kind: "secondary", notBefore: beforeAbuse + 45_000 },
+  );
+
+  // Unrecognized non-SAML 403 without Retry-After or rate-limit text stays retryable (CLI parity).
+  await assert.rejects(
+    () => client.rest("repos/workos/app/unrecognized-403", { paginate: false }),
+    (error) => error instanceof QueryError &&
+      error.retryable &&
+      error.status === 403 &&
+      error.rateLimit === undefined &&
+      error.sso === undefined &&
+      !error.authError,
   );
 
   // SAML 403 on REST: non-retryable, distinct from 401 and rateLimit, carries SSO URL.

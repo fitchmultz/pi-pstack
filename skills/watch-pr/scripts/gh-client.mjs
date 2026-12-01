@@ -147,10 +147,12 @@ export function rateLimitOf({ status, headers, body }, graphqlErrors = [], now =
     ? headerTime(headers.get("x-ratelimit-reset")) : undefined;
   const after = retryAfterTime(headers.get("retry-after"), now);
   const messages = [body?.message, ...graphqlErrors.map((error) => error.message)];
-  const secondary = messages.some((message) => /\bsecondary rate limit\b/i.test(message ?? ""));
+  const primaryMessage = /^API rate limit exceeded\b/i.test(body?.message ?? "");
+  const secondary = messages.some((message) => /\b(?:secondary rate limit|abuse detection)\b/i.test(message ?? "")) ||
+    ((status === 403 || status === 429) && after !== undefined && reset === undefined && !primaryMessage);
   // A plain 403 can also mean insufficient permissions, even when quota is low.
   const quotaError = graphqlErrors.some((error) => error.type === "RATE_LIMITED") ||
-    /^API rate limit exceeded\b/i.test(body?.message ?? "") || status === 429;
+    primaryMessage || status === 429;
   if (!secondary && !quotaError) return;
   if (!secondary && reset === undefined && after === undefined) return;
   const kind = secondary ? "secondary" : reset !== undefined ? "primary" : null;
@@ -601,7 +603,7 @@ export function createGhClient(executable, {
     const hasTerminalGraphqlError = graphqlErrors.some((error) =>
       ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
     const isTerminalHttpClientError = !rateLimit &&
-      [400, 403, 404, 410, 422].includes(response.status);
+      [400, 404, 410, 422].includes(response.status);
     const retryable = !hasTerminalGraphqlError && !isTerminalHttpClientError;
     return new QueryError(
       `GitHub API ${label} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
