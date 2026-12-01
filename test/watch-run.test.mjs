@@ -619,17 +619,32 @@ test("handles non-200 query errors, transient recovery, timeouts, --once, and bo
   assert.ok(queryFailed.verdict.some((line) => line.startsWith("github cli: gh-work (")));
   assert.equal(queryFailed.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 5);
 
-  // Non-retryable HTTP 401 aborts on the first attempt with exit 7.
-  const unauth = watchRun([{
+  // PPS-207: first HTTP 401 (or CLI exit 4) recovers on the next poll; persistent 401 aborts
+  // after a single bounded retry in polling mode (2 attempts) and immediately under --once (1 attempt).
+  const fail401 = {
     fail: {
       status: 401,
       stderr: "gh: Bad credentials (HTTP 401)",
       body: { message: "Bad credentials" },
     },
-  }], { args: [RUN_URL, "--interval", "0.02"] });
+  };
+  const recoveredAuth = watchRun([
+    fail401,
+    { run: makeRun(), jobs: [makeJob("Build", "completed", "success")] },
+  ], { args: [RUN_URL, "--interval", "0.02"] });
+  assert.equal(recoveredAuth.code, 0, recoveredAuth.out);
+  assert.equal(recoveredAuth.verdict[0], "PASSED");
+  assert.equal(recoveredAuth.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 2);
+
+  const unauth = watchRun([fail401], { args: [RUN_URL, "--interval", "0.02"] });
   assert.equal(unauth.code, 7, unauth.out);
   assert.match(unauth.verdict[0], /^UNKNOWN: GitHub query failed:/);
-  assert.equal(unauth.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
+  assert.equal(unauth.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 2);
+
+  const unauthOnce = watchRun([fail401], { args: [RUN_URL, "--once"] });
+  assert.equal(unauthOnce.code, 7, unauthOnce.out);
+  assert.match(unauthOnce.verdict[0], /^UNKNOWN: GitHub query failed:/);
+  assert.equal(unauthOnce.calls.filter(({ argv }) => /\/actions\/runs\/\d+$/.test(argv[1])).length, 1);
 
   // Transient error followed by success recovers cleanly.
   const transient = watchRun([

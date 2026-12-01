@@ -317,7 +317,7 @@ async function optionalRest(client, path, { paginate = false, missing = [403, 40
   try {
     return await client.rest(path, { paginate });
   } catch (error) {
-    if (!(error instanceof QueryError) || error.rateLimit || !missing.includes(error.status)) throw error;
+    if (!(error instanceof QueryError) || error.rateLimit || error.sso || !missing.includes(error.status)) throw error;
     return null;
   }
 }
@@ -527,68 +527,72 @@ async function main(argv, env) {
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   let progress = null;
 
-  for (;;) {
-    let view;
-    let outcome;
-    try {
-      view = await fetchRunState(client, base, target);
-      outcome = assessRun(view, options);
-      if (outcome.kind === "waiting" && !waitForApproval) {
-        outcome = await assessApproval(client, base, view, outcome, options);
-      }
-      backoff.reset();
-    } catch (error) {
-      if (!(error instanceof QueryError)) throw error;
-      if (error.rateLimit) {
-        const decision = backoff.onRateLimit(error.rateLimit, { once, timedOut: timedOut(), timeout });
+  try {
+    for (;;) {
+      let view;
+      let outcome;
+      try {
+        view = await fetchRunState(client, base, target);
+        outcome = assessRun(view, options);
+        if (outcome.kind === "waiting" && !waitForApproval) {
+          outcome = await assessApproval(client, base, view, outcome, options);
+        }
+        backoff.reset();
+      } catch (error) {
+        if (!(error instanceof QueryError)) throw error;
+        if (error.rateLimit) {
+          const decision = backoff.onRateLimit(error.rateLimit, { once, timedOut: timedOut(), timeout });
+          if (decision.action === "abort") {
+            const prefix = decision.kind === "timeout" ? "TIMEOUT" : "UNKNOWN";
+            process.stdout.write(renderQueryError(target, executable, source, prefix, decision.message));
+            return EXIT[decision.kind];
+          }
+          const wake = elapsed() + decision.waitSeconds;
+          log(`${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`);
+          await waitUntilElapsed(wake, { elapsed, remaining });
+          if (timedOut()) {
+            process.stdout.write(renderQueryError(
+              target,
+              executable,
+              source,
+              "TIMEOUT",
+              `timed out after ${timeout} s; ${decision.description}`,
+            ));
+            return EXIT.timeout;
+          }
+          continue;
+        }
+        const decision = backoff.onFailure(error, { once, timedOut: timedOut(), timeout });
         if (decision.action === "abort") {
           const prefix = decision.kind === "timeout" ? "TIMEOUT" : "UNKNOWN";
           process.stdout.write(renderQueryError(target, executable, source, prefix, decision.message));
           return EXIT[decision.kind];
         }
-        const wake = elapsed() + decision.waitSeconds;
-        log(`${decision.description}; ${decision.waitSeconds >= remaining() ? "waiting for the watch timeout" : `next poll in ${Math.ceil(decision.waitSeconds)} s`}`);
-        await waitUntilElapsed(wake, { elapsed, remaining });
-        if (timedOut()) {
-          process.stdout.write(renderQueryError(
-            target,
-            executable,
-            source,
-            "TIMEOUT",
-            `timed out after ${timeout} s; ${decision.description}`,
-          ));
-          return EXIT.timeout;
-        }
+        log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
+        await sleep();
         continue;
       }
-      const decision = backoff.onFailure(error, { once, timedOut: timedOut(), timeout });
-      if (decision.action === "abort") {
-        const prefix = decision.kind === "timeout" ? "TIMEOUT" : "UNKNOWN";
-        process.stdout.write(renderQueryError(target, executable, source, prefix, decision.message));
-        return EXIT[decision.kind];
+
+      if (outcome.kind === "waiting" && (once || timedOut())) {
+        outcome = {
+          kind: once ? "pending" : "timeout",
+          exitCode: EXIT.timeout,
+          reason: `${once ? "not finished" : `timed out after ${timeout} s`}; waiting for: ${outcome.waiting.join("; ")}`,
+        };
       }
-      log(`retry ${decision.failures}/${decision.maxFailures}: ${error.message}`);
+      if (outcome.kind !== "waiting") {
+        process.stdout.write(renderRun(view, outcome));
+        return outcome.exitCode;
+      }
+
+      const shortSha = (view.run.head_sha || "unknown").slice(0, 7);
+      const line = `waiting on ${shortSha}: ${outcome.waiting.join("; ")}`;
+      if (line !== progress) log(line);
+      progress = line;
       await sleep();
-      continue;
     }
-
-    if (outcome.kind === "waiting" && (once || timedOut())) {
-      outcome = {
-        kind: once ? "pending" : "timeout",
-        exitCode: EXIT.timeout,
-        reason: `${once ? "not finished" : `timed out after ${timeout} s`}; waiting for: ${outcome.waiting.join("; ")}`,
-      };
-    }
-    if (outcome.kind !== "waiting") {
-      process.stdout.write(renderRun(view, outcome));
-      return outcome.exitCode;
-    }
-
-    const shortSha = (view.run.head_sha || "unknown").slice(0, 7);
-    const line = `waiting on ${shortSha}: ${outcome.waiting.join("; ")}`;
-    if (line !== progress) log(line);
-    progress = line;
-    await sleep();
+  } finally {
+    client.close();
   }
 }
 

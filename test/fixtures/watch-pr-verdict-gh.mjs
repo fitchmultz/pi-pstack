@@ -5,6 +5,11 @@
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from "node:fs";
 
 const argv = process.argv.slice(2);
+if (argv[0] === "auth" && argv[1] === "token") {
+  // Simulate a CLI wrapper without `auth token` support so these verdict tests
+  // exercise the CLI fallback path deterministically without network access.
+  process.exit(1);
+}
 appendFileSync(process.env.WATCH_PR_FIXTURE_LOG, `${JSON.stringify({
   program: process.argv[1],
   argv,

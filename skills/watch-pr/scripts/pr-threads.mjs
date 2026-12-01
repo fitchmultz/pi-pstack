@@ -142,7 +142,7 @@ async function parse(argv) {
 
 /** Posts a reply to one review thread via GraphQL. */
 export async function replyToThread(client, threadId, body) {
-  const result = await client.graphql(REPLY_MUTATION, { threadId, body });
+  const result = await client.graphql(REPLY_MUTATION, { threadId, body }, { cliOnly: true });
   const comment = result?.data?.addPullRequestReviewThreadReply?.comment;
   if (!comment) throw new QueryError(`GitHub returned no comment when replying to thread ${threadId}`);
   return comment;
@@ -151,14 +151,14 @@ export async function replyToThread(client, threadId, body) {
 /** Marks one review thread (`PRRT_...`) resolved or minimizes a PR comment (`IC_...`) as RESOLVED. */
 export async function resolveThread(client, targetId) {
   if (targetId.startsWith("IC_")) {
-    const result = await client.graphql(MINIMIZE_MUTATION, { subjectId: targetId });
+    const result = await client.graphql(MINIMIZE_MUTATION, { subjectId: targetId }, { cliOnly: true });
     const comment = result?.data?.minimizeComment?.minimizedComment;
     if (!comment || !comment.isMinimized) {
       throw new QueryError(`GitHub did not confirm minimizing comment ${targetId}`);
     }
     return comment;
   }
-  const result = await client.graphql(RESOLVE_MUTATION, { threadId: targetId });
+  const result = await client.graphql(RESOLVE_MUTATION, { threadId: targetId }, { cliOnly: true });
   const thread = result?.data?.resolveReviewThread?.thread;
   if (!thread || !thread.isResolved) {
     throw new QueryError(`GitHub did not confirm resolution of thread ${targetId}`);
@@ -229,6 +229,8 @@ async function main(argv, env) {
       `github cli: ${executable} (${source})`,
     ].join("\n").concat("\n"));
     return EXIT.queryFailed;
+  } finally {
+    client.close();
   }
 }
 
