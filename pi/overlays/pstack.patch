@@ -6828,7 +6828,7 @@ index 583fe48499c8f8f71bd2deef4228d1f0129c03c7..3437467331de58a0f302b977c940eaf0
  Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 diff --git a/skills/watch-pr/SKILL.md b/skills/watch-pr/SKILL.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..78f95b8441af6e9ae431238c416af932a5e5e5d0
+index 0000000000000000000000000000000000000000..f9b653758e75a7c68749182dd6b68ba2039fa97b
 --- /dev/null
 +++ b/skills/watch-pr/SKILL.md
 @@ -0,0 +1,144 @@
@@ -6862,7 +6862,7 @@ index 0000000000000000000000000000000000000000..78f95b8441af6e9ae431238c416af932
 +- Without `background_command`, run the watcher with `bash` and a `--timeout` below the `bash` time limit.
 +- Start one job for each pull request.
 +
-+For `github.com` reads, the watchers resolve the configured GitHub CLI's token once via `<cli> auth token --hostname github.com` (with ambient `GH_TOKEN`/`GITHUB_TOKEN` stripped) and send REST and GraphQL reads directly over keep-alive `node:https`. Custom `GH_HOST` enterprise hosts, wrappers where token lookup fails, and all `pr-threads.mjs` mutations stay on the configured GitHub CLI. On a read's first HTTP `401` (or CLI exit 4), the watcher re-resolves the same configured account token once (discarding cached ETag responses if the token changed) and retries once before failing with auth diagnostics; mutations are never replayed.
++For `github.com` reads, the watchers resolve the configured GitHub CLI's token once via `<cli> auth token --hostname github.com` (with ambient `GH_TOKEN`/`GITHUB_TOKEN` stripped) and use keep-alive `node:https`. Plain `gh` handles REST reads through `gh api` so a wrapper can choose the account for the repository. To use direct HTTPS for REST, configure an account-specific CLI such as `gh-work` or `gh-personal`. For GraphQL, configure the CLI for the account that can read the repository. Custom `GH_HOST` enterprise hosts, wrappers where token lookup fails, and all `pr-threads.mjs` mutations stay on the configured GitHub CLI. On a read's first HTTP `401` (or CLI exit 4), the watcher re-resolves the same configured account token once (discarding cached ETag responses if the token changed) and retries once before failing with auth diagnostics; mutations are never replayed.
 +
 +After a rate-limited read, the watcher uses a future reset or `Retry-After` instead of the ordinary polling interval. If that time has already passed, the watcher uses the ordinary interval to avoid retrying in a tight loop. Secondary limits without a deadline start with a wait of at least 60 seconds. Repeated secondary limits back off separately. These waits use no ordinary query retries and do not extend `--timeout`. With `--once`, the watcher reports the rate limit without waiting. Repeated single-page REST reads send `If-None-Match` with the previous response's ETag so unchanged GitHub responses return `304 Not Modified` without spending hourly REST quota.
 +
@@ -7003,10 +7003,10 @@ index 0000000000000000000000000000000000000000..c8760d677a95d1b6bf40fd16ba391eb8
 +}
 diff --git a/skills/watch-pr/scripts/gh-client.mjs b/skills/watch-pr/scripts/gh-client.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..d2eb3a16a51769e34d7a65e35fde0336c90f6b09
+index 0000000000000000000000000000000000000000..2740acfb84bda9b45b682823d7fc4a89f3f86015
 --- /dev/null
 +++ b/skills/watch-pr/scripts/gh-client.mjs
-@@ -0,0 +1,877 @@
+@@ -0,0 +1,870 @@
 +// Shared zero-dependency GitHub API client, environment sanitizer, and
 +// rate-limit backoff helpers for watch-pr tools (`watch-pr.mjs`, `pr-threads.mjs`,
 +// and `watch-run.mjs`).
@@ -7016,10 +7016,12 @@ index 0000000000000000000000000000000000000000..d2eb3a16a51769e34d7a65e35fde0336
 +// stripped) and talks to api.github.com over keep-alive `node:https`.
 +// Falls back cleanly to `<cli> api` for non-github.com hosts (`GH_HOST`),
 +// custom wrappers where token lookup fails, and all GraphQL mutations.
++// Plain `gh` handles REST itself so a wrapper can route by repository.
 +
 +import { spawn } from "node:child_process";
 +import http from "node:http";
 +import https from "node:https";
++import { basename } from "node:path";
 +import { setTimeout as delay } from "node:timers/promises";
 +import { createBrotliDecompress, createGunzip, createInflate } from "node:zlib";
 +
@@ -7393,6 +7395,7 @@ index 0000000000000000000000000000000000000000..d2eb3a16a51769e34d7a65e35fde0336
 +  const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;
 +  const ghHost = env.GH_HOST?.trim().toLowerCase();
 +  const httpsEligible = Boolean(apiBaseUrl) || !ghHost || ghHost === "github.com";
++  const plainGh = basename(executable) === "gh";
 +
 +  const etagCache = new Map();
 +  let transport = httpsEligible ? null : "cli";
@@ -7463,7 +7466,7 @@ index 0000000000000000000000000000000000000000..d2eb3a16a51769e34d7a65e35fde0336
 +    return initPromise;
 +  }
 +
-+  function refreshToken(failedToken) {
++  function refreshToken(failedToken, { retryPoll = false } = {}) {
 +    if (activeToken && activeToken !== failedToken) {
 +      return Promise.resolve({ ok: true, changed: true, token: activeToken });
 +    }
@@ -7484,7 +7487,7 @@ index 0000000000000000000000000000000000000000..d2eb3a16a51769e34d7a65e35fde0336
 +    })().finally(() => {
 +      if (refreshPromise?.promise === promise) refreshPromise = null;
 +    });
-+    refreshPromise = { forToken: failedToken, promise };
++    refreshPromise = { forToken: failedToken, promise, retryPoll };
 +    return promise;
 +  }
 +
@@ -7609,11 +7612,8 @@ index 0000000000000000000000000000000000000000..d2eb3a16a51769e34d7a65e35fde0336
 +    const detail = firstLine(
 +      graphqlErrors[0]?.message || response.body?.message || response.rawBody,
 +    );
-+    const hasTerminalGraphqlError = graphqlErrors.some((error) =>
++    const retryable = !graphqlErrors.some((error) =>
 +      ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
-+    const isTerminalHttpClientError = !rateLimit &&
-+      [400, 404, 410, 422].includes(response.status);
-+    const retryable = !hasTerminalGraphqlError && !isTerminalHttpClientError;
 +    return new QueryError(
 +      `GitHub API ${label} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
 +      { retryable, rateLimit: retryable ? rateLimit : undefined, status: response.status },
@@ -7622,25 +7622,18 @@ index 0000000000000000000000000000000000000000..d2eb3a16a51769e34d7a65e35fde0336
 +
 +  async function withHttpsAuth(executeWithToken) {
 +    let refreshedBeforeRequest = false;
-+    if (pendingTokenRefresh) {
++    if (pendingTokenRefresh || refreshPromise) {
++      const retryPoll = pendingTokenRefresh || refreshPromise.retryPoll;
 +      pendingTokenRefresh = false;
-+      refreshedBeforeRequest = true;
-+      const outcome = await refreshToken(activeToken);
++      const outcome = await (refreshPromise?.promise ?? refreshToken(activeToken, { retryPoll }));
 +      if (!outcome.ok) {
 +        throw new QueryError(
 +          `GitHub authentication failed: ${executable} auth token --hostname github.com failed (${outcome.detail || `exit ${outcome.code}`})`,
-+          { retryable: false, status: 401, authError: true },
++          { retryable: !retryPoll, status: 401, authError: true },
 +        );
 +      }
-+    } else if (refreshPromise) {
-+      refreshedBeforeRequest = true;
-+      const outcome = await refreshPromise.promise;
-+      if (!outcome.ok) {
-+        throw new QueryError(
-+          `GitHub authentication failed: ${executable} auth token --hostname github.com failed (${outcome.detail || `exit ${outcome.code}`})`,
-+          { retryable: false, status: 401, authError: true },
-+        );
-+      }
++      // Joining the first refresh only uses up the retry if it found a new token.
++      refreshedBeforeRequest = retryPoll || outcome.changed;
 +    }
 +
 +    const usedToken = activeToken;
@@ -7853,7 +7846,7 @@ index 0000000000000000000000000000000000000000..d2eb3a16a51769e34d7a65e35fde0336
 +
 +  /** REST API read. With `paginate: true` (default), returns an array of page bodies. */
 +  async function rest(path, { paginate = true, cliOnly = false } = {}) {
-+    if (!cliOnly && (await ensureTransport()) === "https") {
++    if (!cliOnly && !plainGh && (await ensureTransport()) === "https") {
 +      return restHttps(path, { paginate });
 +    }
 +    const args = ["api", path];
