@@ -102,6 +102,7 @@ const state = JSON.parse(readFileSync(${JSON.stringify(stateFile)}, "utf8"));
 if (argv[0] === "auth" && argv[1] === "token") {
   const next = state.tokens?.length > 1 ? state.tokens.shift() : state.tokens?.[0];
   writeFileSync(${JSON.stringify(stateFile)}, JSON.stringify(state));
+  if (next?.waitFor) await (await fetch(next.waitFor)).text();
   if (!next || next.code) {
     if (next?.stderr) process.stderr.write(next.stderr);
     process.exit(next?.code ?? 1);
@@ -214,7 +215,7 @@ test("HTTPS REST ETag 304 caching, Link pagination, off-origin guard, GraphQL cu
   const logFile = join(temp, "calls.ndjson");
   writeFileSync(stateFile, JSON.stringify({ tokens: [{ token: "tok_fidelity" }] }));
   writeFileSync(logFile, "");
-  const fakeGh = writeFakeGh(temp, "gh", { stateFile, logFile });
+  const fakeGh = writeFakeGh(temp, "gh-personal", { stateFile, logFile });
 
   let etagPoll = 0;
   let bareArrayPoll = 0;
@@ -648,6 +649,50 @@ test("PPS-207: single 401 refreshes token once (deduplicated across readTogether
   assert.equal(readLog(logFile).length, 3);
 });
 
+test("reads arriving during the first 401 refresh can still retry on the next poll", async (t) => {
+  const temp = mkdtempSync(join(tmpdir(), "watch-pr-https-overlapping-401-"));
+  t.after(() => rmSync(temp, { recursive: true, force: true }));
+  const cert = createTestCert(temp);
+  const stateFile = join(temp, "state.json");
+  const logFile = join(temp, "calls.ndjson");
+  writeFileSync(logFile, "");
+  const fakeGh = writeFakeGh(temp, "gh-work", { stateFile, logFile });
+
+  const path = "repos/workos/tars/status";
+  const lateRead = Promise.withResolvers();
+  const server = await startHttpsServer(cert, (req, res) => {
+    if (req.url === "/refresh-started") {
+      lateRead.resolve(client.rest(path, { paginate: false }));
+      // Let the second read start while the CLI refresh command is still waiting.
+      setImmediate(() => sendJson(res, 200, {}));
+      return;
+    }
+    if (req.headers.authorization === "Bearer tok_fresh") sendJson(res, 200, { ok: true });
+    else sendJson(res, 401, { message: "Bad credentials" });
+  });
+  t.after(() => server.close());
+  writeFileSync(stateFile, JSON.stringify({ tokens: [
+    { token: "tok_stale" },
+    { token: "tok_stale", waitFor: `${server.baseUrl}/refresh-started` },
+    { token: "tok_fresh" },
+  ] }));
+
+  const agent = new https.Agent({ keepAlive: true, ca: cert.cert });
+  t.after(() => agent.destroy());
+  const client = createGhClient(fakeGh, {
+    env: { ...process.env, NODE_EXTRA_CA_CERTS: cert.certPath },
+    apiBaseUrl: server.baseUrl,
+    agent,
+  });
+  t.after(() => client.close());
+
+  const poll = readTogether([client.rest(path, { paginate: false }), lateRead.promise]);
+  await assert.rejects(poll, { name: "QueryError", status: 401, authError: true, retryable: true });
+  assert.equal(readLog(logFile).length, 2, "startup and one shared refresh on the first poll");
+  assert.deepEqual(await client.rest(path, { paginate: false }), { ok: true });
+  assert.equal(readLog(logFile).length, 3, "one more refresh on the next poll");
+});
+
 test("CLI fallback for non-github.com GH_HOST and failing/malformed auth token never substitutes ambient GH_TOKEN/GITHUB_TOKEN", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-https-fallback-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));
@@ -737,8 +782,13 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   let runPoll = 0;
   let expectedToken = "tok_e2e_1";
   let samlOnPendingDeployments = false;
+  let checkRunsError;
 
   const server = await startHttpsServer(cert, (req, res) => {
+    if (req.headers.authorization === "Bearer tok_personal") {
+      sendJson(res, 404, { message: "Not Found" });
+      return;
+    }
     if (req.headers.authorization !== `Bearer ${expectedToken}`) {
       sendJson(res, 401, { message: "Bad credentials" });
       return;
@@ -780,6 +830,11 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
       }
     }
     if (req.url.includes(`/commits/${HEAD}/check-runs`)) {
+      if (checkRunsError) {
+        sendJson(res, 422, { message: checkRunsError });
+        checkRunsError = undefined;
+        return;
+      }
       if (prPoll === 1) {
         sendJson(res, 200, {
           check_runs: [{ id: 1, name: "test", status: "in_progress", conclusion: null, html_url: "https://example.test/1", check_suite: { id: 1 } }],
@@ -1070,4 +1125,35 @@ test("end-to-end watch-pr.mjs, watch-run.mjs, and pr-threads.mjs over real node:
   });
   assert.equal(cliOnceExit4.code, 7, cliOnceExit4.out + cliOnceExit4.err);
   assert.equal(cliOnceExit4.cliCalls.filter((c) => c.argv[0] === "api").length, 1);
+
+  await t.test("default gh keeps repository-aware workflow run routing", async () => {
+    const watchedRun = await runScript(watchRunScript, [`https://github.com/workos/tars/actions/runs/${RUN_ID}`, "--once"], {
+      env: { WATCH_PR_CONFIG: join(temp, "absent.json"), WATCH_PR_GH: "" },
+      tokens: [{ token: "tok_personal" }],
+      cliResponses: [
+        { pages: [{ status: 200, body: { status: "completed", conclusion: "success", head_sha: HEAD } }] },
+        { pages: [{ status: 200, body: { total_count: 0, jobs: [] } }] },
+      ],
+    });
+    assert.equal(watchedRun.code, 0, watchedRun.out + watchedRun.err);
+    assert.match(watchedRun.out, /^PASSED\n/);
+    assert.equal(watchedRun.httpsRequests.length, 0);
+    assert.deepEqual(watchedRun.cliCalls.map(({ program, argv }) => [basename(program), ...argv.slice(0, 2)]), [
+      ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}`],
+      ["gh", "api", `repos/workos/tars/actions/runs/${RUN_ID}/jobs?per_page=100`],
+    ]);
+  });
+
+  await t.test("a transient 422 fetching check runs retries the PR poll", async () => {
+    prPoll = 0;
+    expectedToken = "tok_e2e_1";
+    checkRunsError = "No commit found for SHA";
+    const watchedPr = await runScript(watchPrScript, ["418", "--repo", "fitchmultz/pi"], {
+      tokens: [{ token: expectedToken }],
+    });
+    assert.equal(watchedPr.code, 0, watchedPr.out + watchedPr.err);
+    assert.match(watchedPr.out, /retry 1\/5:.*HTTP 422: No commit found for SHA/);
+    assert.match(watchedPr.out, /\nREADY\n/);
+    assert.equal(prPoll, 2);
+  });
 });
