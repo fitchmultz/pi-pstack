@@ -6828,7 +6828,7 @@ index 583fe48499c8f8f71bd2deef4228d1f0129c03c7..3437467331de58a0f302b977c940eaf0
  Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 diff --git a/skills/watch-pr/SKILL.md b/skills/watch-pr/SKILL.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..34cdb2abfbbd1cb81ed5ab6039cabcb6356e2604
+index 0000000000000000000000000000000000000000..5cdd82972ef9e9bb317a9c67d07d154e6a21b4b4
 --- /dev/null
 +++ b/skills/watch-pr/SKILL.md
 @@ -0,0 +1,166 @@
@@ -6944,7 +6944,7 @@ index 0000000000000000000000000000000000000000..34cdb2abfbbd1cb81ed5ab6039cabcb6
 +
 +Use `body` for inline reply text or `bodyFile` for a UTF-8 file relative to the current directory. To resolve an inline thread with replies, copy `latestComment.id` from `--list --json` into `expectedLatestCommentId`. Without that ID, only a thread with no replies can be resolved. The helper checks again after posting a reply and skips resolution if another reply arrived. GitHub does not provide an atomic check-and-resolve operation.
 +
-+The JSON receipt lists each item in order. `blocked` means the helper skipped an action. `uncertain` names an action that GitHub did not confirm. If a GitHub request fails, later items are `notAttempted`. Inspect GitHub before retrying an uncertain action.
++The JSON receipt lists each item in order. `blocked` means the helper skipped the item. `uncertain` names an action that GitHub did not confirm. `partial` includes the posted `reply` and `resolved: false` when resolution was skipped or could not be confirmed. For a partial item, inspect the thread and resolve it separately if needed. Do not post the reply again. If a GitHub request fails, later items are `notAttempted`.
 +
 +`--patch-body` reads an array of `{"oldText":"exact anchor","newText":"replacement"}` edits from a file or stdin (`-`). Each edit includes the changes from earlier edits. An absent or repeated anchor aborts the entire update. Set `"all":true` to replace every non-overlapping match for that anchor.
 +
@@ -8165,10 +8165,10 @@ index 0000000000000000000000000000000000000000..8974da3d3055944a4b7635954d508062
 +}
 diff --git a/skills/watch-pr/scripts/pr-threads.mjs b/skills/watch-pr/scripts/pr-threads.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..f0e7333ddb54f9b4378863b8d59e19dbde6d2c91
+index 0000000000000000000000000000000000000000..2e541ce7c334db6136540f91ca2e4de46e321124
 --- /dev/null
 +++ b/skills/watch-pr/scripts/pr-threads.mjs
-@@ -0,0 +1,427 @@
+@@ -0,0 +1,433 @@
 +#!/usr/bin/env node
 +// Lists, replies to, and resolves GitHub pull request review threads using the
 +// shared watch-pr repository config and gh-client routing.
@@ -8430,10 +8430,11 @@ index 0000000000000000000000000000000000000000..f0e7333ddb54f9b4378863b8d59e19db
 +async function patchBody(client, pr, edits) {
 +  const result = await client.graphql(PR_BODY, pr);
 +  const current = result?.data?.repository?.pullRequest;
-+  if (!current?.id || typeof current.body !== "string") {
++  if (!current?.id || (current.body !== null && typeof current.body !== "string")) {
 +    throw new QueryError("GitHub returned no pull request description");
 +  }
-+  let body = current.body;
++  const original = current.body ?? "";
++  let body = original;
 +  for (const [index, { oldText, newText, all }] of edits.entries()) {
 +    const first = body.indexOf(oldText);
 +    if (first < 0) throw new UsageError(`--patch-body edit ${index + 1}: oldText was not found`);
@@ -8442,7 +8443,7 @@ index 0000000000000000000000000000000000000000..f0e7333ddb54f9b4378863b8d59e19db
 +    }
 +    body = body.replaceAll(oldText, () => newText);
 +  }
-+  if (body === current.body) return false;
++  if (body === original) return false;
 +
 +  const updated = await client.json(["api", "graphql", "--input", "-"], {
 +    input: JSON.stringify({ query: UPDATE_PR_BODY, variables: { id: current.id, body } }),
@@ -8504,7 +8505,12 @@ index 0000000000000000000000000000000000000000..f0e7333ddb54f9b4378863b8d59e19db
 +      }
 +    } catch (error) {
 +      if (!(error instanceof QueryError || error instanceof DispositionRefusal)) throw error;
-+      receipt.status = inFlight ? "uncertain" : "blocked";
++      if (receipt.reply) {
++        receipt.status = "partial";
++        receipt.resolved = false;
++      } else {
++        receipt.status = inFlight ? "uncertain" : "blocked";
++      }
 +      if (inFlight) receipt.uncertainAction = inFlight;
 +      receipt.error = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
 +      halted = error instanceof QueryError;

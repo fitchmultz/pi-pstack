@@ -110,7 +110,7 @@ node SKILL_DIRECTORY/scripts/pr-threads.mjs https://github.com/OWNER/REPO/pull/1
 
 Use `body` for inline reply text or `bodyFile` for a UTF-8 file relative to the current directory. To resolve an inline thread with replies, copy `latestComment.id` from `--list --json` into `expectedLatestCommentId`. Without that ID, only a thread with no replies can be resolved. The helper checks again after posting a reply and skips resolution if another reply arrived. GitHub does not provide an atomic check-and-resolve operation.
 
-The JSON receipt lists each item in order. `blocked` means the helper skipped an action. `uncertain` names an action that GitHub did not confirm. If a GitHub request fails, later items are `notAttempted`. Inspect GitHub before retrying an uncertain action.
+The JSON receipt lists each item in order. `blocked` means the helper skipped the item. `uncertain` names an action that GitHub did not confirm. `partial` includes the posted `reply` and `resolved: false` when resolution was skipped or could not be confirmed. For a partial item, inspect the thread and resolve it separately if needed. Do not post the reply again. If a GitHub request fails, later items are `notAttempted`.
 
 `--patch-body` reads an array of `{"oldText":"exact anchor","newText":"replacement"}` edits from a file or stdin (`-`). Each edit includes the changes from earlier edits. An absent or repeated anchor aborts the entire update. Set `"all":true` to replace every non-overlapping match for that anchor.
 

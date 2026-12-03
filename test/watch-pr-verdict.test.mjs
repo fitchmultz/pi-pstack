@@ -237,9 +237,10 @@ test("pr-threads --batch preserves order and refuses a reply that arrived during
   });
   assert.equal(result.code, 7, result.err);
   const { items } = JSON.parse(result.out);
-  assert.deepEqual(items.map(({ status }) => status), ["ok", "blocked", "blocked", "blocked", "ok"]);
+  assert.deepEqual(items.map(({ status }) => status), ["ok", "partial", "blocked", "blocked", "ok"]);
   assert.equal(items[0].resolved, true);
   assert.equal(items[1].reply.id, "PRRC_reply_1");
+  assert.equal(items[1].resolved, false);
   assert.match(items[1].error, /changed while replying/);
   assert.match(items[2].error, /PRRC_new/);
   assert.match(items[3].error, /not on the selected pull request/);
@@ -261,6 +262,34 @@ test("pr-threads --batch preserves order and refuses a reply that arrived during
     ["uncertain", "resolve"], ["notAttempted", undefined],
   ]);
   assert.equal(uncertain.calls.length, 2);
+});
+
+test("pr-threads --batch reports a confirmed reply when resolution is unconfirmed", () => {
+  const target = (ids) => ({
+    pullRequest: { number: 418, repository: { nameWithOwner: "acme/app" } },
+    root: { nodes: [{ id: "PRRC_root" }] },
+    latest: { nodes: ids.map((id) => ({ id })) },
+  });
+  const result = runThreads([{
+    pullRequest: open(),
+    dispositions: { PRRT_fixed: [target(["PRRC_root"]), target(["PRRC_root", "PRRC_reply_1"])] },
+    resolveConfirmed: false,
+  }], {
+    args: ["--repo", "acme/app", "--batch", "-"],
+    input: [{ id: "PRRT_fixed", body: "Fixed in the new commit.", resolve: true }, { id: "IC_flag", resolve: true }],
+  });
+  assert.equal(result.code, 7, result.err);
+  const [partial, later] = JSON.parse(result.out).items;
+  assert.equal(partial.status, "partial");
+  assert.equal(partial.reply.id, "PRRC_reply_1");
+  assert.equal(partial.resolved, false);
+  assert.equal(partial.uncertainAction, "resolve");
+  assert.match(partial.error, /did not confirm resolution/);
+  assert.equal(later.status, "notAttempted");
+  const mutations = result.calls.flatMap(({ argv }) => argv.filter((arg) => arg.startsWith("query=mutation")));
+  assert.equal(mutations.length, 2);
+  assert.match(mutations[0], /addPullRequestReviewThreadReply/);
+  assert.match(mutations[1], /resolveReviewThread/);
 });
 
 test("pr-threads --patch-body sends one literal ordered update only after every anchor validates", () => {
@@ -289,6 +318,18 @@ test("pr-threads --patch-body sends one literal ordered update only after every 
     assert.equal(refused.code, 64);
     assert.match(refused.err, /edit 2: oldText (was not found|matches more than once)/);
     assert.equal(refused.calls.length, 1);
+  }
+});
+
+test("pr-threads --patch-body treats null and empty PR descriptions as having no anchors", () => {
+  for (const body of [null, ""]) {
+    const result = runThreads([{ pullRequest: open({ id: "PR_example", body }) }], {
+      args: ["https://github.com/acme/app/pull/418", "--patch-body", "-"],
+      input: [{ oldText: "null", newText: "This must not be written." }],
+    });
+    assert.equal(result.code, 64, result.err);
+    assert.match(result.err, /edit 1: oldText was not found/);
+    assert.equal(result.calls.length, 1);
   }
 });
 

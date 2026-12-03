@@ -259,10 +259,11 @@ export async function resolveThread(client, targetId) {
 async function patchBody(client, pr, edits) {
   const result = await client.graphql(PR_BODY, pr);
   const current = result?.data?.repository?.pullRequest;
-  if (!current?.id || typeof current.body !== "string") {
+  if (!current?.id || (current.body !== null && typeof current.body !== "string")) {
     throw new QueryError("GitHub returned no pull request description");
   }
-  let body = current.body;
+  const original = current.body ?? "";
+  let body = original;
   for (const [index, { oldText, newText, all }] of edits.entries()) {
     const first = body.indexOf(oldText);
     if (first < 0) throw new UsageError(`--patch-body edit ${index + 1}: oldText was not found`);
@@ -271,7 +272,7 @@ async function patchBody(client, pr, edits) {
     }
     body = body.replaceAll(oldText, () => newText);
   }
-  if (body === current.body) return false;
+  if (body === original) return false;
 
   const updated = await client.json(["api", "graphql", "--input", "-"], {
     input: JSON.stringify({ query: UPDATE_PR_BODY, variables: { id: current.id, body } }),
@@ -333,7 +334,12 @@ async function runBatch(client, options) {
       }
     } catch (error) {
       if (!(error instanceof QueryError || error instanceof DispositionRefusal)) throw error;
-      receipt.status = inFlight ? "uncertain" : "blocked";
+      if (receipt.reply) {
+        receipt.status = "partial";
+        receipt.resolved = false;
+      } else {
+        receipt.status = inFlight ? "uncertain" : "blocked";
+      }
       if (inFlight) receipt.uncertainAction = inFlight;
       receipt.error = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
       halted = error instanceof QueryError;
