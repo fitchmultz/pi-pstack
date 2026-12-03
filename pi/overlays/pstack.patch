@@ -10546,10 +10546,10 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +}
 diff --git a/skills/watch-pr/scripts/watch-pr.mjs b/skills/watch-pr/scripts/watch-pr.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..9399fb71347613b6761c67b58bf95e2bd2430fe6
+index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c183aa8be
 --- /dev/null
 +++ b/skills/watch-pr/scripts/watch-pr.mjs
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,350 @@
 +#!/usr/bin/env node
 +// Waits until one pull request is ready to merge or blocked, then prints a
 +// short verdict as the last output. See ../SKILL.md for the verdict and exit codes.
@@ -10768,7 +10768,12 @@ index 0000000000000000000000000000000000000000..9399fb71347613b6761c67b58bf95e2b
 +      cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
 +      needsTexts ? github.reviewTexts(pr) : [],
 +      queueHeadToInspect && queueHeadToInspect !== facts.head
-+        ? github.commitChecks(pr, queueHeadToInspect).catch(() => ({ checks: [] }))
++        ? github.commitChecks(pr, queueHeadToInspect).catch((error) => {
++            if (error instanceof QueryError && (error.status === 404 || error.status === 422)) {
++              return { checks: [] };
++            }
++            throw error;
++          })
 +        : Promise.resolve({ checks: [] }),
 +    ]);
 +    view.checks = checks;

@@ -216,7 +216,12 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
       cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
       needsTexts ? github.reviewTexts(pr) : [],
       queueHeadToInspect && queueHeadToInspect !== facts.head
-        ? github.commitChecks(pr, queueHeadToInspect).catch(() => ({ checks: [] }))
+        ? github.commitChecks(pr, queueHeadToInspect).catch((error) => {
+            if (error instanceof QueryError && (error.status === 404 || error.status === 422)) {
+              return { checks: [] };
+            }
+            throw error;
+          })
         : Promise.resolve({ checks: [] }),
     ]);
     view.checks = checks;

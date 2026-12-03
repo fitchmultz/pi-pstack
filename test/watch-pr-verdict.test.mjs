@@ -1984,4 +1984,31 @@ test("optionalChecks settles named advisory checks on stacked branches and merge
   assert.equal(ejected.code, 4, ejected.out);
   assert.equal(verdict(ejected)[0], "BLOCKED: ejected from merge queue: 1 check failed on queue commit 4bb79d3");
   assert.ok(verdict(ejected).some((line) => line.includes("failed: [merge queue] Depot CI / local-stack (failure)")));
+
+  // 4. Transient 502 reading the queue commit retries instead of silently collapsing exit 4 into exit 6;
+  //    an explicit 404 (GC'd queue commit) still settles cleanly as exit 6.
+  const transientQueue502 = {
+    ...ejectedWithQueueFailure,
+    fail: { endpoint: `/commits/${QUEUE_SHA}/check-runs`, status: 502, stderr: "gh: HTTP 502: Bad Gateway" },
+  };
+  const retriedEjection = watch([inQueue, transientQueue502, ejectedWithQueueFailure], {
+    repo: "workos/alto",
+    config: altoConfig,
+    args: ["--interval", "60"],
+  });
+  assert.equal(retriedEjection.code, 4, retriedEjection.out);
+  assert.match(retriedEjection.out, /retry 1\/5:.*HTTP 502/);
+  assert.equal(verdict(retriedEjection)[0], "BLOCKED: ejected from merge queue: 1 check failed on queue commit 4bb79d3");
+
+  const missingQueueCommit = {
+    ...ejectedWithQueueFailure,
+    fail: { endpoint: `/commits/${QUEUE_SHA}/check-runs`, status: 404, body: { message: "No commit found" }, stderr: "gh: HTTP 404" },
+  };
+  const missingEjection = watch([inQueue, missingQueueCommit], {
+    repo: "workos/alto",
+    config: altoConfig,
+    args: ["--interval", "60"],
+  });
+  assert.equal(missingEjection.code, 6, missingEjection.out);
+  assert.equal(verdict(missingEjection)[0], "BLOCKED: ejected from merge queue before merging (queue commit 4bb79d3)");
 });
