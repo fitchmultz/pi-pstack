@@ -6,7 +6,7 @@
 
 The line references below point to the [audited tool registration in `extensions/index.js`][call]. The card renderer affects only display. On Fitch Pi, deferred exposure controls how the parent model reaches the tool. It does not add tools to the opinion request.
 
-The exact hosts for qualification are official Pi **1.7.0** and Fitch Pi **91b90ac7dbd18f530d413b5b5f0a1768693cf5c8**, as pinned by `package.json` and `scripts/qualify-hosts.mjs`, respectively. A registered provider can have its own server-side behavior. Omitting Pi tools is not a sandbox around provider code or its service.
+Qualification uses official Pi **1.8.0** from [`package.json`](../package.json) and the Fitch Pi revision pinned in [`scripts/qualify-hosts.mjs`](../scripts/qualify-hosts.mjs). A registered provider can have its own server-side behavior. Omitting Pi tools is not a sandbox around provider code or its service.
 
 ## Limit inventory
 
@@ -60,7 +60,7 @@ Only presentation is shortened. The original custom-message content remains unch
 [simple-options]: https://github.com/fitchmultz/pi/blob/91b90ac7dbd18f530d413b5b5f0a1768693cf5c8/packages/ai/src/types.ts
 [thinking-levels]: https://github.com/fitchmultz/pi/blob/91b90ac7dbd18f530d413b5b5f0a1768693cf5c8/packages/ai/src/providers/model-schema.ts
 [background]: https://github.com/fitchmultz/pi/blob/91b90ac7dbd18f530d413b5b5f0a1768693cf5c8/packages/coding-agent/docs/extensions.md#background-tool-runs
-[official-renderer]: https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/core/extensions/types.ts
+[official-renderer]: https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/src/core/extensions/types.ts
 [fork-renderer]: https://github.com/fitchmultz/pi/blob/91b90ac7dbd18f530d413b5b5f0a1768693cf5c8/packages/coding-agent/src/core/extensions/types.ts
-[official-message]: https://github.com/earendil-works/pi/blob/v1.7.0/packages/coding-agent/src/modes/interactive/components/custom-message.ts
+[official-message]: https://github.com/earendil-works/pi/blob/v1.8.0/packages/coding-agent/src/modes/interactive/components/custom-message.ts
 [fork-message]: https://github.com/fitchmultz/pi/blob/91b90ac7dbd18f530d413b5b5f0a1768693cf5c8/packages/coding-agent/src/modes/interactive/components/custom-message.ts#L116-L129

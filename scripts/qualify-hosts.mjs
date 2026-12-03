@@ -19,7 +19,7 @@ import { delimiter, dirname, join, resolve } from "node:path";
 const root = join(import.meta.dirname, "..");
 const { devDependencies } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const officialVersion = devDependencies["@earendil-works/pi-coding-agent"];
-const forkCommit = "91b90ac7dbd18f530d413b5b5f0a1768693cf5c8";
+const forkCommit = "f67f174e9a9915431e4db6ab9e7328717062e53b";
 const provider = "git:github.com/fitchmultz/pi-subagents@6c1bf456a0acf01c94335e70f2290cca24c52f92";
 // The profile-based provider's existing regression also runs on these hosts.
 const profileProvider = "pi-subagents@0.86.0";
