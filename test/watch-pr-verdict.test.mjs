@@ -130,7 +130,7 @@ function watch(polls, { args = ["--once"], repo = "fitchmultz/pi", config = CONF
 }
 
 /** Runs `pr-threads.mjs` against the offline GitHub CLI fixture. */
-function runThreads(polls, { args = [], config = CONFIG, env = {}, fail, bodyFileContent } = {}) {
+function runThreads(polls, { args = [], config = CONFIG, env = {}, fail, bodyFileContent, input, inputFile } = {}) {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-threads-"));
   try {
     for (const name of ["gh", "gh-personal", "gh-work", "gh-other"]) {
@@ -148,8 +148,14 @@ function runThreads(polls, { args = [], config = CONFIG, env = {}, fail, bodyFil
       writeFileSync(bodyFile, bodyFileContent);
       resolvedArgs = args.map((arg) => (arg === "$BODY_FILE" ? bodyFile : arg));
     }
+    if (inputFile !== undefined) {
+      const file = join(temp, "input.json");
+      writeFileSync(file, JSON.stringify(inputFile).replaceAll("$BODY_FILE", join(temp, "reply.md")));
+      resolvedArgs = resolvedArgs.map((arg) => (arg === "$INPUT_FILE" ? file : arg));
+    }
     const result = spawnSync(process.execPath, [threadsScript, ...resolvedArgs], {
       encoding: "utf8",
+      input: input === undefined ? undefined : JSON.stringify(input),
       env: {
         PATH: `${temp}:${process.env.PATH}`, WATCH_PR_CONFIG: configFile,
         WATCH_PR_SCENARIO: scenario, WATCH_PR_FIXTURE_LOG: log, ...env,
@@ -170,6 +176,121 @@ function runThreads(polls, { args = [], config = CONFIG, env = {}, fail, bodyFil
 }
 /** The verdict block: everything after the timestamped progress lines. */
 const verdict = (result) => result.lines.filter((line) => !/^\d{4}-\d\d-\d\dT/.test(line));
+
+test("--once reports each PR through its own GitHub CLI and returns the highest blocking code", () => {
+  const first = { pullRequest: open(), checkRuns: [...reviewersPassed(), ...ciJobs("failure")] };
+  const secondUrl = "https://github.com/acme/app/pull/197";
+  const second = { pullRequest: open({ url: secondUrl, state: "MERGED", mergedAt: "2026-12-03T18:00:00Z" }) };
+  const thirdUrl = "https://github.com/acme/app/pull/198";
+  const third = { pullRequest: open({ url: thirdUrl, state: "CLOSED" }) };
+  const targets = ["--once", secondUrl, thirdUrl];
+  const text = watch([first, second, third], { args: targets });
+  assert.equal(text.code, 6);
+  assert.deepEqual(text.gh, ["gh-personal", "gh-work"]);
+  assert.equal(text.lines.length, 3);
+  assert.match(text.lines[0], /\/pull\/418 +BLOCKED: 1 check failed/);
+  assert.match(text.lines[1], /\/pull\/197 +MERGED/);
+  const json = watch([first, second, third], { args: [...targets, "--json"] });
+  assert.equal(json.code, text.code, json.err);
+  const [failed, merged, closed] = JSON.parse(json.out);
+  assert.equal(failed.head, HEAD);
+  assert.equal(failed.checks.failed[0].name, "macos-restart-background");
+  assert.equal(failed.reviewers[0].name, DURABLE);
+  assert.equal(failed.merge.mergeState, "CLEAN");
+  assert.equal(merged.mergedAt, second.pullRequest.mergedAt);
+  assert.equal(closed.exitCode, 6);
+  const single = watch([first], { args: ["--once", "--json"] });
+  assert.equal(JSON.parse(single.out).verdict, watch([first]).lines[0]);
+  const bothMerged = watch([
+    { pullRequest: open({ state: "MERGED" }) }, second,
+  ], { args: ["--once", secondUrl] });
+  assert.equal(bothMerged.code, 0, bothMerged.err);
+  assert.equal(watch([], { args: [secondUrl] }).code, 64);
+  assert.equal(watch([], { args: ["--json"] }).code, 64);
+});
+
+test("pr-threads --batch preserves order and refuses a reply that arrived during disposition", () => {
+  const target = (ids, repo = "acme/app") => ({
+    pullRequest: { number: 418, repository: { nameWithOwner: repo } },
+    root: { nodes: [{ id: "PRRC_root" }] },
+    latest: { nodes: ids.map((id) => ({ id })) },
+  });
+  const poll = { pullRequest: open(), dispositions: {
+    PRRT_fixed: [target(["PRRC_root"]), target(["PRRC_root", "PRRC_reply_1"])],
+    PRRT_raced: [target(["PRRC_root"]), target(["PRRC_reviewer", "PRRC_reply_1"])],
+    PRRT_stale: [target(["PRRC_root", "PRRC_new"])],
+    PRRT_elsewhere: [target(["PRRC_root"], "acme/other")],
+    IC_flag: [target([])],
+  } };
+  const body = "Fixed `foo` without expanding $(whoami).\n";
+  const result = runThreads([poll], {
+    args: ["--pr", "418", "--repo", "acme/app", "--batch", "$INPUT_FILE"],
+    inputFile: { items: [
+      { id: "PRRT_fixed", bodyFile: "$BODY_FILE", resolve: true, expectedLatestCommentId: "PRRC_root" },
+      { id: "PRRT_raced", body, resolve: true },
+      { id: "PRRT_stale", resolve: true, expectedLatestCommentId: "PRRC_root" },
+      { id: "PRRT_elsewhere", body },
+      { id: "IC_flag", resolve: true },
+    ] },
+    bodyFileContent: body,
+    env: { GH_TOKEN: "leaked", GITHUB_TOKEN: "leaked" },
+  });
+  assert.equal(result.code, 7, result.err);
+  const { items } = JSON.parse(result.out);
+  assert.deepEqual(items.map(({ status }) => status), ["ok", "blocked", "blocked", "blocked", "ok"]);
+  assert.equal(items[0].resolved, true);
+  assert.equal(items[1].reply.id, "PRRC_reply_1");
+  assert.match(items[1].error, /changed while replying/);
+  assert.match(items[2].error, /PRRC_new/);
+  assert.match(items[3].error, /not on the selected pull request/);
+  assert.equal(items[4].minimized, true);
+  assert.deepEqual(result.gh, ["gh-work"]);
+  assert.ok(result.calls.every((call) => !call.env.hasGhToken && !call.env.hasGithubToken));
+  const mutations = result.calls.filter(({ argv }) => argv.some((arg) => arg.startsWith("query=mutation")));
+  assert.deepEqual(mutations.map(({ argv }) => argv.find((arg) => /^(?:thread|subject)Id=/.test(arg))), [
+    "threadId=PRRT_fixed", "threadId=PRRT_fixed", "threadId=PRRT_raced", "subjectId=IC_flag",
+  ]);
+  assert.ok(mutations[0].argv.includes(`body=${body}`));
+
+  const uncertain = runThreads([{ ...poll, resolveConfirmed: false }], {
+    args: ["--repo", "acme/app", "--batch", "-"],
+    input: [{ id: "PRRT_fixed", resolve: true }, { id: "IC_flag", resolve: true }],
+  });
+  assert.equal(uncertain.code, 7);
+  assert.deepEqual(JSON.parse(uncertain.out).items.map(({ status, uncertainAction }) => [status, uncertainAction]), [
+    ["uncertain", "resolve"], ["notAttempted", undefined],
+  ]);
+  assert.equal(uncertain.calls.length, 2);
+});
+
+test("pr-threads --patch-body sends one literal ordered update only after every anchor validates", () => {
+  const body = "## Plan\r\n\r\nUse `old`.\r\nKeep keep.\r\nTail 😀\r\n";
+  const pullRequest = open({ id: "PR_example", body });
+  const args = ["--pr", "418", "--repo", "acme/app", "--patch-body", "-"];
+  const result = runThreads([{ pullRequest }], {
+    args,
+    input: [
+      { oldText: "`old`", newText: "`$(whoami)`" },
+      { oldText: "Use ", newText: "Run " },
+      { oldText: "keep", newText: "keep $&", all: true },
+    ],
+  });
+  assert.equal(result.code, 0, result.err);
+  assert.deepEqual(result.gh, ["gh-work"]);
+  assert.equal(result.calls.length, 2);
+  assert.deepEqual(result.calls[1].input.variables, {
+    id: pullRequest.id, body: "## Plan\r\n\r\nRun `$(whoami)`.\r\nKeep keep $&.\r\nTail 😀\r\n",
+  });
+  for (const oldText of ["missing", "\r\n"]) {
+    const refused = runThreads([{ pullRequest }], {
+      args,
+      input: [{ oldText: "`old`", newText: "`new`" }, { oldText, newText: "" }],
+    });
+    assert.equal(refused.code, 64);
+    assert.match(refused.err, /edit 2: oldText (was not found|matches more than once)/);
+    assert.equal(refused.calls.length, 1);
+  }
+});
 
 // fitchmultz/pi#418 on 2026-11-10: GitHub had not created the pull_request run
 // of CI. The pull request showed two passed reviewer checks and merge state

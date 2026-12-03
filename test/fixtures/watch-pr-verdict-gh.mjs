@@ -10,10 +10,12 @@ if (argv[0] === "auth" && argv[1] === "token") {
   // exercise the CLI fallback path deterministically without network access.
   process.exit(1);
 }
+const input = argv.includes("--input") ? JSON.parse(readFileSync(0, "utf8")) : null;
 appendFileSync(process.env.WATCH_PR_FIXTURE_LOG, `${JSON.stringify({
   program: process.argv[1],
   argv,
   at: Date.now(),
+  input,
   env: {
     hasGhToken: "GH_TOKEN" in process.env,
     hasGithubToken: "GITHUB_TOKEN" in process.env,
@@ -39,7 +41,8 @@ function failure({ stderr, body, status, headers }) {
 if (fail) failure(fail);
 const counter = `${process.env.WATCH_PR_SCENARIO}.poll`;
 let poll = existsSync(counter) ? Number(readFileSync(counter, "utf8")) : -1;
-const query = argv.find((arg) => arg.startsWith("query=")) ?? "";
+const field = (name) => argv.find((arg) => arg.startsWith(`${name}=`))?.slice(name.length + 1);
+const query = input?.query ?? field("query") ?? "";
 if (query.includes("reviewThreads")) writeFileSync(counter, String(++poll));
 const state = polls.length ? polls[Math.max(0, Math.min(poll, polls.length - 1))] : {};
 if (state.fail && (!state.fail.endpoint || argv[1].includes(state.fail.endpoint))) {
@@ -72,6 +75,17 @@ if (argv[1] === "graphql") {
       { name, type: "blob", object: { text } })) } } } });
   } else if (query.includes("headRefOid")) {
     print(pullRequest({ headRefOid: state.confirmHead ?? state.pullRequest.headRefOid }));
+  } else if (query.includes("node(id:$id)")) {
+    const id = field("id");
+    const priorLookups = readFileSync(process.env.WATCH_PR_FIXTURE_LOG, "utf8").trim().split("\n")
+      .map(JSON.parse)
+      .filter((call) => call.argv.includes(`id=${id}`) && call.argv.some((arg) => arg.includes("node(id:$id)")));
+    print({ data: { node: state.dispositions[id]?.[priorLookups.length - 1] ?? null } });
+  } else if (query.includes("updatePullRequest")) {
+    if (!input || input.variables.id !== state.pullRequest.id) throw new Error("Expected the PR ID and updated body on stdin");
+    print({ data: { updatePullRequest: { pullRequest: input.variables } } });
+  } else if (query.includes("{id body}")) {
+    print(pullRequest(state.pullRequest));
   } else if (query.includes("addPullRequestReviewThreadReply")) {
     const threadId = argv.find((arg) => arg.startsWith("threadId="))?.slice("threadId=".length) ?? "";
     const body = argv.find((arg) => arg.startsWith("body="))?.slice("body=".length) ?? "";

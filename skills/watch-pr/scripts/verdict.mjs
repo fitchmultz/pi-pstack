@@ -353,21 +353,10 @@ export function formatBoundedBlock(top, parts, { order = parts, bottom = [] } = 
   return `${lines.join("\n")}\n`;
 }
 
-/**
- * The verdict block: at most BLOCK_LINES lines and BLOCK_BYTES bytes, newline included.
- *
- * Reviewers, failed checks and review threads are listed while they fit; the rest is counted.
- *
- * @param {object} view
- * @param {{ owner: string, repo: string, number: number }} view.pr
- * @param {string | null} view.startHead Head commit when the watch began.
- * @param {string} view.configPath Shown when no reviewer rule applies.
- */
-export function render({
-  pr,
-  startHead,
-  configPath,
+/** The data shared by the human verdict and `watch-pr --once --json`. */
+export function verdictFields({
   facts,
+  startHead,
   checks,
   expected,
   reviewers,
@@ -376,21 +365,44 @@ export function render({
   textReviewerRules = [],
   requiredChecksOnly = false,
 }, outcome) {
-  const head = facts.head;
-  const top = [headline(outcome), `pr: ${facts.url}`];
-  if (facts.state !== "OPEN") {
-    top.push(facts.state === "MERGED"
-      ? `commit: ${head} merged at ${facts.mergedAt}${facts.mergeCommit ? ` as ${short(facts.mergeCommit)}` : ""}`
+  const identity = { ...outcome, verdict: headline(outcome), pr: facts.url, head: facts.head, state: facts.state };
+  if (facts.state === "MERGED") return { ...identity, mergedAt: facts.mergedAt, mergeCommit: facts.mergeCommit };
+  if (facts.state !== "OPEN" || !startHead) return identity;
+  return {
+    ...identity,
+    startHead,
+    checks: partitionChecks(checks, { required: expected.required, reviewerChecks, requiredChecksOnly }),
+    expected,
+    requiredChecksOnly,
+    reviewers,
+    threads: actionableThreads(
+      facts.allThreads ?? [...(facts.threads ?? []), ...(facts.resurfacedThreads ?? [])],
+      { prAuthor: facts.author ?? null },
+    ),
+    unaddressedComments: unaddressedIssueComments(facts.issueComments ?? [], {
+      prAuthor: facts.author ?? null,
+      textReviewerRules,
+    }),
+    merge: {
+      mergeable: facts.mergeable, mergeState: facts.mergeState, reviewDecision: facts.reviewDecision,
+      isDraft: facts.isDraft, baseRef: facts.baseRef, mergeWithoutApproval,
+    },
+  };
+}
+
+/** The bounded human verdict. Reviewers, failed checks and threads are listed while they fit. */
+export function render(fields, { pr, configPath }) {
+  const { verdict, pr: url, head, startHead, state, mergedAt, mergeCommit, checks: buckets, expected,
+    requiredChecksOnly, reviewers, threads: threadState, unaddressedComments, merge } = fields;
+  const top = [verdict, `pr: ${url}`];
+  if (state !== "OPEN") {
+    top.push(state === "MERGED"
+      ? `commit: ${head} merged at ${mergedAt}${mergeCommit ? ` as ${short(mergeCommit)}` : ""}`
       : `commit: ${head}`);
     return `${top.join("\n")}\n`;
   }
   top.push(`commit: ${head} (${startHead === head
     ? "head did not move during this watch" : `head moved during this watch; it started on ${short(startHead)}`})`);
-  const buckets = partitionChecks(checks, {
-    required: expected.required,
-    reviewerChecks,
-    requiredChecksOnly,
-  });
   const countParts = [
     `${buckets.passed.length} passed`,
     `${buckets.failed.length} failed`,
@@ -401,14 +413,6 @@ export function render({
   top.push(`checks on ${short(head)}: ${countParts.join(", ")}`);
   const pendingNames = buckets.pending.map((check) => check.name);
   const ignoredLabels = buckets.ignored.map((check) => `${check.name} (${check.detail})`);
-  const unaddressedComments = unaddressedIssueComments(facts.issueComments ?? [], {
-    prAuthor: facts.author ?? null,
-    textReviewerRules,
-  });
-  const threadState = actionableThreads(
-    facts.allThreads ?? [...(facts.threads ?? []), ...(facts.resurfacedThreads ?? [])],
-    { prAuthor: facts.author ?? null },
-  );
   const threadHeading = threadState.resurfaced.length
     ? `unresolved review threads: ${threadState.unresolved.length} (+${threadState.resurfaced.length} resolved with new ${threadState.resurfaced.length === 1 ? "reply" : "replies"})`
     : `unresolved review threads: ${threadState.unresolved.length}`;
@@ -447,6 +451,6 @@ export function render({
   // Failed checks belong under the checks line, so they are printed first.
   return formatBoundedBlock(top, parts, {
     order: [parts[1], parts[0], parts[2], ...(parts[3] ? [parts[3]] : [])],
-    bottom: [mergeLine(facts, mergeWithoutApproval)],
+    bottom: [mergeLine(merge, merge.mergeWithoutApproval)],
   });
 }
