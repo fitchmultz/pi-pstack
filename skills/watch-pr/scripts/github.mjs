@@ -81,7 +81,13 @@ export function createGitHub(executableOrClient, options) {
     return node;
   }
 
+  async function commitCheckRuns({ owner, repo }, sha) {
+    const pages = await client.rest(`repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`);
+    return pages.flatMap((page) => page.check_runs);
+  }
+
   return {
+    commitCheckRuns,
     /** State of the pull request and its review threads, in one snapshot per page. */
     async pullRequest(pr) {
       const pages = await client.graphql(PULL_REQUEST, pr, { paginate: true });
@@ -132,8 +138,8 @@ export function createGitHub(executableOrClient, options) {
      */
     async commitChecks(pr, sha) {
       const base = `repos/${pr.owner}/${pr.repo}`;
-      const [checkPages, statusPages, runPages] = await readTogether([
-        client.rest(`${base}/commits/${sha}/check-runs?per_page=100`),
+      const [checkRuns, statusPages, runPages] = await readTogether([
+        commitCheckRuns(pr, sha),
         client.rest(`${base}/commits/${sha}/status?per_page=100`),
         client.rest(`${base}/actions/runs?head_sha=${sha}&per_page=100`),
       ]);
@@ -151,7 +157,7 @@ export function createGitHub(executableOrClient, options) {
       // a reopened pull request, a label. The runs can hold different jobs, so
       // every job name counts, with its newest check.
       const newest = new Map();
-      for (const check of checkPages.flatMap((page) => page.check_runs)) {
+      for (const check of checkRuns) {
         const run = bySuite.get(check.check_suite?.id);
         const key = `${run ? runKey(run) : `suite ${check.check_suite?.id}`}\n${check.name}`;
         const previous = newest.get(key);
@@ -166,11 +172,13 @@ export function createGitHub(executableOrClient, options) {
         .map((check) => {
           const run = bySuite.get(check.check_suite?.id);
           return {
+            id: check.id,
             name: check.name,
             workflow: run?.name ?? null,
             state: stateOf(check),
             detail: check.status !== "completed" ? check.status : check.conclusion,
             link: check.html_url || check.details_url || "",
+            detailsUrl: check.details_url,
             suite: check.check_suite?.id,
           };
         });

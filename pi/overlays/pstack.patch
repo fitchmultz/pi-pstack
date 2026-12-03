@@ -6828,13 +6828,13 @@ index 583fe48499c8f8f71bd2deef4228d1f0129c03c7..3437467331de58a0f302b977c940eaf0
  Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 diff --git a/skills/watch-pr/SKILL.md b/skills/watch-pr/SKILL.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..5cdd82972ef9e9bb317a9c67d07d154e6a21b4b4
+index 0000000000000000000000000000000000000000..bcfc7531222febbd7f8587c7a38cc34216625b7a
 --- /dev/null
 +++ b/skills/watch-pr/SKILL.md
-@@ -0,0 +1,166 @@
+@@ -0,0 +1,182 @@
 +---
 +name: watch-pr
-+description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch workflow runs (watch-run)."
++description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch runs (watch-run); inspect failed CI (pr-logs)."
 +---
 +
 +# Watch a pull request
@@ -6843,7 +6843,7 @@ index 0000000000000000000000000000000000000000..5cdd82972ef9e9bb317a9c67d07d154e
 +
 +Use the watcher to wait until one GitHub pull request can be merged, or to learn what blocks it. It checks four things on the head commit: the checks finished, the required reviewers signed off, the review threads are resolved, and GitHub can merge. Do not write your own check loop. Do not add separate reads after `gh pr checks --watch`.
 +
-+The watcher (`scripts/watch-pr.mjs`) only reads from GitHub. It does not merge, comment, rerun or resolve. Use the companion helper `scripts/pr-threads.mjs` when you explicitly want to list, reply to, or resolve review threads, and `scripts/watch-run.mjs` when waiting on a single GitHub Actions workflow run (such as a post-merge deploy with a manual production approval gate) using the same repository routing.
++The watcher (`scripts/watch-pr.mjs`) only reads from GitHub. It does not merge, comment, rerun, or resolve. Use `scripts/pr-threads.mjs` to list, reply to, or resolve review threads. Use `scripts/watch-run.mjs` to wait on a GitHub Actions or Depot CI run, and `scripts/pr-logs.mjs` to inspect failed checks.
 +
 +## Start the watcher
 +
@@ -6950,15 +6950,31 @@ index 0000000000000000000000000000000000000000..5cdd82972ef9e9bb317a9c67d07d154e
 +
 +Exit codes for `pr-threads.mjs`: `0` success, `7` GitHub request failed or a batch item could not be completed, `64` invalid arguments, patch, or configuration.
 +
++## Inspect failed CI (`pr-logs.mjs`)
++
++Pass a PR URL or number to inspect the failed checks on the current head commit. You can also pass one or more check, run, or job URLs:
++
++```bash
++node SKILL_DIRECTORY/scripts/pr-logs.mjs 123 --repo OWNER/REPO --max-lines 10
++node SKILL_DIRECTORY/scripts/pr-logs.mjs https://github.com/OWNER/REPO/actions/runs/123456789 https://depot.dev/orgs/ORG/workflows/WORKFLOW_ID --json
++```
++
++The report includes failed job and step names, available GitHub check annotations, and the last 20 lines of failure context per job. Change the line count with `--max-lines`. GitHub Actions uses `gh run view --job … --log-failed`. Depot uses `depot ci steps` and the log excerpts retained by `depot ci diagnose`. Install and authenticate the Depot CLI to read Depot CI data.
++
++`--json` prints the reports in a `results` array. Rerun commands are shown as argument arrays in JSON, or copyable commands in text. The script never executes them. For Depot job URLs, the retry command names the parent run and the selected job. For a workflow or run, it names the parent run and each workflow with failed jobs.
++
++Exit codes: `0` inspection complete, `7` a request failed, `64` invalid arguments or configuration.
++
 +## Watch a workflow run (`watch-run.mjs`)
 +
-+Use `scripts/watch-run.mjs` with `background_command` to wait on one GitHub Actions workflow run without writing a custom polling loop. It reuses `watch-pr.json` / `WATCH_PR_GH` CLI routing, strips ambient `GH_TOKEN`/`GITHUB_TOKEN`, and applies the same primary/secondary rate-limit backoff as `watch-pr.mjs`.
++Use `scripts/watch-run.mjs` with `background_command` to wait on one GitHub Actions or Depot CI run. For GitHub Actions it reuses `watch-pr.json` / `WATCH_PR_GH` CLI routing, strips ambient `GH_TOKEN`/`GITHUB_TOKEN`, and applies the same rate-limit backoff as `watch-pr.mjs`.
 +
 +```json
 +{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-run.mjs https://github.com/OWNER/REPO/actions/runs/123456789"}
 +```
 +
 +- Name the run by URL (`https://github.com/OWNER/REPO/actions/runs/<id>`) or by numeric ID with `--repo OWNER/NAME` (defaults to the `origin` remote of the current directory).
++- For Depot CI, pass the dashboard URL (`https://depot.dev/orgs/ORG/workflows/ID`). Run, workflow, job (`?job=ID`), and attempt (`?job=ID&attempt=ID`) links are supported. The watcher looks up the parent run and polls `depot ci status` at the same interval. GitHub deployment approval flags do not apply to Depot.
 +- `--interval SECONDS` sets the ordinary polling interval. The default is 60 and the minimum is 30 (lower positive values are clamped to 30 without error).
 +- `--timeout SECONDS` ends the watch after that time. The default is 3600; `0` waits without limit.
 +- `--until-job NAME` (repeatable) matches a job name or `"Workflow / Job"`. Once all targets pass, it exits `0` even if a downstream deployment still needs approval. While a target is blocked at or behind an approval gate, it exits `6`. If any target fails, is cancelled, times out, or is skipped, it exits `4`.
@@ -6993,7 +7009,7 @@ index 0000000000000000000000000000000000000000..5cdd82972ef9e9bb317a9c67d07d154e
 +  - `{"name", "author", "verdict", "pass", "commit"}`: the newest comment or review by `author` that matches the `verdict` pattern must capture the text `pass`. The `commit` pattern must capture the head commit from the same text. A review that does not match `commit` counts for the commit that GitHub recorded for it. Each pattern is a JavaScript regular expression with one capture group.
 +- `mergeWithoutApproval`: `true` when the user may merge although GitHub requires an approving review. The default is `false`, and that state then blocks with exit 6.
 +
-+The watcher rejects a file with an unknown key. `watch-pr.mjs`, `pr-threads.mjs`, and `watch-run.mjs` strip ambient `GH_TOKEN` and `GITHUB_TOKEN` before running the configured GitHub CLI so account-routing wrappers always use their selected account.
++The watcher rejects a file with an unknown key. `watch-pr.mjs`, `pr-threads.mjs`, `pr-logs.mjs`, and `watch-run.mjs` strip ambient `GH_TOKEN` and `GITHUB_TOKEN` before running the configured GitHub CLI so account-routing wrappers always use their selected account.
 +
 +## Other watchers
 +
@@ -7022,6 +7038,91 @@ index 0000000000000000000000000000000000000000..c8760d677a95d1b6bf40fd16ba391eb8
 +    ]
 +  },
 +  "my-company/admin-repo": { "mergeWithoutApproval": true }
++}
+diff --git a/skills/watch-pr/scripts/depot.mjs b/skills/watch-pr/scripts/depot.mjs
+new file mode 100644
+index 0000000000000000000000000000000000000000..e2e7ee3919d5459a893b9a282b76e57757b383b8
+--- /dev/null
++++ b/skills/watch-pr/scripts/depot.mjs
+@@ -0,0 +1,79 @@
++import { execFile } from "node:child_process";
++import { promisify } from "node:util";
++
++const exec = promisify(execFile);
++
++export class DepotError extends Error {}
++
++/** Depot emits both workflow IDs and run IDs under the /workflows/ dashboard path. */
++export function parseDepotUrl(value) {
++  const url = URL.parse(value);
++  if (url?.origin !== "https://depot.dev") return null;
++  const match = /^\/orgs\/([\w-]+)\/workflows\/([\w-]+)\/?$/.exec(url.pathname);
++  if (!match) return null;
++  const [, org, id] = match;
++  const jobId = url.searchParams.get("job");
++  const attemptId = url.searchParams.get("attempt");
++  if ((jobId !== null && !/^[\w-]+$/.test(jobId)) ||
++      (attemptId !== null && (!jobId || !/^[\w-]+$/.test(attemptId)))) return null;
++  return { url: url.href, org, id, jobId, attemptId };
++}
++
++export async function depotJson(org, args) {
++  const argv = ["ci", ...args, "--org", org, "--output", "json"];
++  let stdout;
++  try {
++    ({ stdout } = await exec("depot", argv));
++  } catch (error) {
++    const detail = error.stderr?.trim() || error.message;
++    throw new DepotError(`depot ci ${args.join(" ")}: ${detail.split(/\r?\n/, 1)[0]}`, { cause: error });
++  }
++  try {
++    return JSON.parse(stdout);
++  } catch {
++    throw new DepotError(`depot ci ${args.join(" ")} did not return valid JSON`);
++  }
++}
++
++export async function resolveDepotRun({ org, id }) {
++  let result;
++  try {
++    result = await depotJson(org, ["workflow", "show", id]);
++  } catch (error) {
++    // `depot ci dispatch` prints /workflows/<run-id>, not /workflows/<workflow-id>.
++    if (!error.cause?.stderr?.includes("not_found: Workflow not found")) throw error;
++    const run = await depotJson(org, ["run", "show", id]);
++    if (run?.run_id !== id) throw new DepotError(`Depot returned no run for ${id}`);
++    return { run, workflowId: null };
++  }
++  if (!result?.run?.run_id || result.workflow?.workflow_id !== id) {
++    throw new DepotError(`Depot returned no parent run for workflow ${id}`);
++  }
++  return { run: result.run, workflowId: id };
++}
++
++export async function depotStatus(org, runId) {
++  const status = await depotJson(org, ["status", runId]);
++  if (status?.run_id !== runId || typeof status.status !== "string" || !Array.isArray(status.workflows)) {
++    throw new DepotError(`Depot returned no status for run ${runId}`);
++  }
++  return status;
++}
++
++/** Select the part named by a dashboard URL. An attempt belongs to its job, not the whole run. */
++export function selectDepotTarget(status, { workflowId, jobId, attemptId }) {
++  let workflows = status.workflows;
++  if (workflowId) {
++    workflows = workflows.filter((workflow) => workflow.workflow_id === workflowId);
++    if (!workflows.length) throw new DepotError(`Depot run ${status.run_id} does not contain workflow ${workflowId}`);
++  }
++  if (!jobId) return { workflows, status: workflowId ? workflows[0].status : status.status };
++  for (const workflow of workflows) {
++    const job = workflow.jobs.find((entry) => entry.job_id === jobId);
++    if (!job) continue;
++    const attempt = attemptId ? job.attempts.find((entry) => entry.attempt_id === attemptId) : null;
++    if (attemptId && !attempt) throw new DepotError(`Depot job ${jobId} does not contain attempt ${attemptId}`);
++    return { workflows: [{ ...workflow, jobs: [job] }], status: attempt?.status ?? job.status, attempt };
++  }
++  throw new DepotError(`Depot run ${status.run_id} does not contain job ${jobId}`);
 +}
 diff --git a/skills/watch-pr/scripts/gh-client.mjs b/skills/watch-pr/scripts/gh-client.mjs
 new file mode 100644
@@ -7908,10 +8009,10 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +}
 diff --git a/skills/watch-pr/scripts/github.mjs b/skills/watch-pr/scripts/github.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..8974da3d3055944a4b7635954d508062c30c62f2
+index 0000000000000000000000000000000000000000..ad880c07b9a4f721c255c8f394b43c7959238e64
 --- /dev/null
 +++ b/skills/watch-pr/scripts/github.mjs
-@@ -0,0 +1,251 @@
+@@ -0,0 +1,259 @@
 +// Read-only GitHub queries for the watcher, built on the shared gh-client.
 +// Every REST read names the commit it is about, so one poll never mixes two heads.
 +
@@ -7995,7 +8096,13 @@ index 0000000000000000000000000000000000000000..8974da3d3055944a4b7635954d508062
 +    return node;
 +  }
 +
++  async function commitCheckRuns({ owner, repo }, sha) {
++    const pages = await client.rest(`repos/${owner}/${repo}/commits/${sha}/check-runs?per_page=100`);
++    return pages.flatMap((page) => page.check_runs);
++  }
++
 +  return {
++    commitCheckRuns,
 +    /** State of the pull request and its review threads, in one snapshot per page. */
 +    async pullRequest(pr) {
 +      const pages = await client.graphql(PULL_REQUEST, pr, { paginate: true });
@@ -8046,8 +8153,8 @@ index 0000000000000000000000000000000000000000..8974da3d3055944a4b7635954d508062
 +     */
 +    async commitChecks(pr, sha) {
 +      const base = `repos/${pr.owner}/${pr.repo}`;
-+      const [checkPages, statusPages, runPages] = await readTogether([
-+        client.rest(`${base}/commits/${sha}/check-runs?per_page=100`),
++      const [checkRuns, statusPages, runPages] = await readTogether([
++        commitCheckRuns(pr, sha),
 +        client.rest(`${base}/commits/${sha}/status?per_page=100`),
 +        client.rest(`${base}/actions/runs?head_sha=${sha}&per_page=100`),
 +      ]);
@@ -8065,7 +8172,7 @@ index 0000000000000000000000000000000000000000..8974da3d3055944a4b7635954d508062
 +      // a reopened pull request, a label. The runs can hold different jobs, so
 +      // every job name counts, with its newest check.
 +      const newest = new Map();
-+      for (const check of checkPages.flatMap((page) => page.check_runs)) {
++      for (const check of checkRuns) {
 +        const run = bySuite.get(check.check_suite?.id);
 +        const key = `${run ? runKey(run) : `suite ${check.check_suite?.id}`}\n${check.name}`;
 +        const previous = newest.get(key);
@@ -8080,11 +8187,13 @@ index 0000000000000000000000000000000000000000..8974da3d3055944a4b7635954d508062
 +        .map((check) => {
 +          const run = bySuite.get(check.check_suite?.id);
 +          return {
++            id: check.id,
 +            name: check.name,
 +            workflow: run?.name ?? null,
 +            state: stateOf(check),
 +            detail: check.status !== "completed" ? check.status : check.conclusion,
 +            link: check.html_url || check.details_url || "",
++            detailsUrl: check.details_url,
 +            suite: check.check_suite?.id,
 +          };
 +        });
@@ -8162,6 +8271,310 @@ index 0000000000000000000000000000000000000000..8974da3d3055944a4b7635954d508062
 +      ].sort((a, b) => (a.at < b.at ? 1 : -1));
 +    },
 +  };
++}
+diff --git a/skills/watch-pr/scripts/pr-logs.mjs b/skills/watch-pr/scripts/pr-logs.mjs
+new file mode 100755
+index 0000000000000000000000000000000000000000..6ec8dec9278b75479301d093ffe2f82a8718909a
+--- /dev/null
++++ b/skills/watch-pr/scripts/pr-logs.mjs
+@@ -0,0 +1,298 @@
++#!/usr/bin/env node
++import { parseArgs } from "node:util";
++import { DepotError, depotJson, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
++import { QueryError, createGhClient, formatRateLimit, readTogether } from "./gh-client.mjs";
++import { createGitHub } from "./github.mjs";
++import { ConfigError, configPath, loadConfig, parsePrTarget, resolveGitHubCli, settingsFor } from "./repo-config.mjs";
++import { BLOCK_LINES, EXIT } from "./verdict.mjs";
++
++const USAGE = `Usage: pr-logs.mjs <PR URL|number> [--repo OWNER/NAME] [--max-lines N] [--json]
++       pr-logs.mjs <GitHub Actions, GitHub check, or Depot CI URL> ... [--max-lines N] [--json]
++
++Reads failed checks on a PR's current head or inspects the supplied URLs. Prints
++failed jobs, steps, annotations, and rerun commands without rerunning anything.
++--max-lines limits the error log tail per job (default ${BLOCK_LINES}).
++
++Exit: 0 inspection complete, 7 a request failed, 64 usage or configuration error.
++`;
++
++class UsageError extends Error {}
++
++function parseUrl(value) {
++  const depot = parseDepotUrl(value);
++  if (depot) return { provider: "depot", ...depot };
++  const url = URL.parse(value);
++  if (!url) return null;
++  if (url.origin === "https://api.github.com") {
++    const match = /^\/repos\/([\w.-]+)\/([\w.-]+)\/check-runs\/(\d+)\/?$/.exec(url.pathname);
++    if (!match) return null;
++    const [, owner, repo, checkId] = match;
++    return { provider: "check", owner, repo, checkId, url: url.href };
++  }
++  if (url.origin !== "https://github.com") return null;
++  const actions = /^\/([\w.-]+)\/([\w.-]+)\/actions\/runs\/(\d+)(?:\/attempts\/(\d+))?(?:\/job\/(\d+))?\/?$/.exec(url.pathname);
++  if (actions) {
++    const [, owner, repo, runId, attempt, jobId] = actions;
++    return { provider: "github", owner, repo, runId, attempt, jobId, url: url.href };
++  }
++  const check = /^\/([\w.-]+)\/([\w.-]+)\/(?:runs\/(\d+)|pull\/\d+\/checks)\/?$/.exec(url.pathname);
++  const checkId = check?.[3] ?? url.searchParams.get("check_run_id");
++  return check && /^\d+$/.test(checkId ?? "")
++    ? { provider: "check", owner: check[1], repo: check[2], checkId, url: url.href } : null;
++}
++
++async function parse(argv) {
++  let parsed;
++  try {
++    parsed = parseArgs({ args: argv, allowPositionals: true, options: {
++      repo: { type: "string" },
++      "max-lines": { type: "string", default: String(BLOCK_LINES) },
++      json: { type: "boolean" },
++      help: { type: "boolean", short: "h" },
++    } });
++  } catch (error) {
++    throw new UsageError(error.message);
++  }
++  const { values, positionals } = parsed;
++  if (values.help) return null;
++  const maxLines = Number(values["max-lines"]);
++  if (!/^\d+$/.test(values["max-lines"]) || !Number.isSafeInteger(maxLines) || maxLines < 1) {
++    throw new UsageError("--max-lines must be a positive integer");
++  }
++  if (!positionals.length) throw new UsageError("name a pull request or a check, run, or job URL");
++  const [first] = positionals;
++  if (/^(?:#?\d+|https:\/\/github\.com\/[\w.-]+\/[\w.-]+\/pull\/\d+\/?(?:[?#].*)?)$/.test(first)) {
++    if (positionals.length !== 1) throw new UsageError("name one pull request or one or more CI URLs");
++    const { pr, error } = await parsePrTarget(first, { repo: values.repo });
++    if (error) throw new UsageError(error);
++    return { pr, maxLines, json: values.json };
++  }
++  const targets = positionals.map((value) => {
++    const target = parseUrl(value);
++    if (!target) throw new UsageError(`unrecognized CI URL: ${value}`);
++    return target;
++  });
++  return { targets, maxLines, json: values.json };
++}
++
++const repoPath = ({ owner, repo }) => `repos/${encodeURIComponent(owner)}/${encodeURIComponent(repo)}`;
++const githubFailed = ({ status, conclusion }) => status === "completed" &&
++  conclusion && !["success", "neutral", "skipped"].includes(conclusion);
++const depotFailed = (status) => status === "failed" || status === "cancelled";
++const tail = (text, count) => text.trimEnd().split(/\r?\n/).filter(Boolean).slice(-count);
++
++function targetForCheck(repo, check) {
++  for (const url of [check.detailsUrl, check.link]) {
++    const target = parseUrl(url);
++    if (target?.provider === "depot") return { ...target, check, checkRepo: repo };
++    if (target?.provider === "github" && repoPath(target).toLowerCase() === repoPath(repo).toLowerCase()) {
++      return { ...target, check, checkRepo: repo };
++    }
++  }
++  return { url: check.link, provider: "unsupported", check, checkRepo: repo };
++}
++
++function isReadFailure(error) {
++  return error instanceof QueryError || error instanceof DepotError;
++}
++
++async function collect(errors, read, fallback) {
++  try {
++    return await read();
++  } catch (error) {
++    if (!isReadFailure(error)) throw error;
++    errors.push(error.rateLimit ? formatRateLimit(error.rateLimit) : error.message);
++    return fallback;
++  }
++}
++
++async function annotations(client, repo, checkId) {
++  return (await client.rest(`${repoPath(repo)}/check-runs/${checkId}/annotations?per_page=100`)).flat();
++}
++
++async function inspectActions(client, target, report, maxLines) {
++  const repo = `${target.owner}/${target.repo}`;
++  const base = `${repoPath(target)}/actions`;
++  const runPath = `${base}/runs/${target.runId}`;
++  const snapshotPath = target.attempt ? `${runPath}/attempts/${target.attempt}` : runPath;
++  let jobs, run;
++  if (target.jobId) {
++    const job = await client.rest(`${base}/jobs/${target.jobId}`, { paginate: false });
++    if (String(job.run_id) !== target.runId) throw new QueryError(`job ${target.jobId} does not belong to run ${target.runId}`);
++    jobs = [job];
++    report.status = job.conclusion || job.status;
++  } else {
++    const [metadata, pages] = await readTogether([
++      client.rest(snapshotPath, { paginate: false }),
++      client.rest(`${snapshotPath}/jobs?per_page=100`),
++    ]);
++    run = metadata;
++    jobs = pages.flatMap((page) => page.jobs);
++    report.status = run.conclusion || run.status;
++    report.name ??= run.name;
++  }
++  report.runId = target.runId;
++  const failed = jobs.filter(githubFailed);
++  if (failed.length || (run && githubFailed(run))) {
++    report.rerunCommands.push([client.executable, "run", "rerun", target.runId, "--failed", "--repo", repo]);
++  }
++  for (const job of failed) {
++    const detail = { id: String(job.id), name: job.name, status: job.conclusion, url: job.html_url,
++      failedSteps: (job.steps ?? []).filter(githubFailed).map((step) => step.name) };
++    report.jobs.push(detail);
++    detail.annotations = target.check?.id === job.id ? [] : await collect(report.errors,
++      () => annotations(client, target, job.id), []);
++    detail.logTail = await collect(report.errors, async () => {
++      const { code, stdout, stderr } = await client.run(["run", "view", "--repo", repo, "--job", String(job.id), "--log-failed"]);
++      if (code !== 0) throw new QueryError(`${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`);
++      return tail(stdout, maxLines);
++    }, []);
++  }
++}
++
++async function inspectDepot(target, report, { maxLines, clientFor, runs, statuses, checks }) {
++  const runKey = `${target.org}/${target.id}`;
++  if (!runs.has(runKey)) runs.set(runKey, resolveDepotRun(target));
++  const { run, workflowId } = await runs.get(runKey);
++  report.runId = run.run_id;
++  const statusKey = `${target.org}/${run.run_id}`;
++  if (!statuses.has(statusKey)) statuses.set(statusKey, depotStatus(target.org, run.run_id));
++  const snapshot = await statuses.get(statusKey);
++  const { workflows, status, attempt } = selectDepotTarget(snapshot, { ...target, workflowId });
++  report.status = status;
++  const [owner, repo] = (run.repo || "").split("/");
++  const repoTarget = { owner, repo };
++  const sha = run.head_sha || run.sha;
++  const retry = ["depot", "ci", "retry", run.run_id, "--org", target.org];
++  for (const workflow of workflows) {
++    const failedJobs = workflow.jobs.filter((job) => depotFailed(attempt?.status ?? job.status));
++    if (workflow.error_message) report.workflowErrors.push({ name: workflow.name, message: workflow.error_message });
++    if (!target.jobId && failedJobs.length) {
++      report.rerunCommands.push([...retry, "--failed", "--workflow", workflow.workflow_id]);
++    }
++    for (const job of failedJobs) {
++      if (target.jobId && depotFailed(job.status)) report.rerunCommands.push([...retry, "--job", job.job_id]);
++      const jobAttempt = attempt ?? job.attempts.reduce((latest, item) =>
++        !latest || item.attempt > latest.attempt ? item : latest, null);
++      const detail = { id: job.job_id, name: job.job_display_name, status: attempt?.status ?? job.status,
++        url: jobAttempt?.view_url, failedSteps: [], logTail: [], annotations: [] };
++      report.jobs.push(detail);
++      if (!target.check && owner && repo && sha) {
++        detail.annotations = await collect(report.errors, async () => {
++          const client = clientFor(repoTarget);
++          const key = `${run.repo}@${sha}`;
++          if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
++          const match = (await checks.get(key)).find((check) => {
++            const link = parseDepotUrl(check.details_url);
++            return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
++          });
++          return match ? annotations(client, repoTarget, match.id) : [];
++        }, []);
++      }
++      if (!jobAttempt) continue;
++      const { attempt_id: attemptId } = jobAttempt;
++      const steps = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
++      detail.failedSteps = (steps?.steps ?? []).filter(githubFailed).map((step) => step.name);
++      const diagnosis = await collect(report.errors, () => depotJson(target.org, ["diagnose", "--attempt", attemptId]), null);
++      const failure = diagnosis?.representative_attempts?.find((item) => item.attempt_id === attemptId);
++      // Depot bounds and selects the log lines around the failing step on the server.
++      const lines = failure?.relevant_lines?.map((line) => line.content).join("\n");
++      detail.logTail = tail(lines || failure?.error_message || "", maxLines);
++    }
++  }
++}
++
++async function inspect(target, context) {
++  const report = { provider: target.provider, url: target.check?.link || target.url, jobs: [], annotations: [],
++    workflowErrors: [], rerunCommands: [], errors: [] };
++  await collect(report.errors, async () => {
++    if (target.provider === "check") {
++      const client = context.clientFor(target);
++      const raw = await client.rest(`${repoPath(target)}/check-runs/${target.checkId}`, { paginate: false });
++      const check = { id: raw.id, name: raw.name, detail: raw.conclusion || raw.status,
++        link: raw.html_url, detailsUrl: raw.details_url };
++      target = targetForCheck(target, check);
++      report.provider = target.provider;
++    }
++    if (target.check) {
++      report.name = target.check.name;
++      report.status = target.check.detail;
++      if (target.check.id != null) {
++        report.annotations = await collect(report.errors,
++          () => annotations(context.clientFor(target.checkRepo), target.checkRepo, target.check.id), []);
++      }
++    }
++    if (target.provider === "github") await inspectActions(context.clientFor(target), target, report, context.maxLines);
++    else if (target.provider === "depot") await inspectDepot(target, report, context);
++  });
++  return report;
++}
++
++const shellWord = (value) => /^[\w./=-]+$/.test(value) ? value : `'${value.replaceAll("'", "'\\''")}'`;
++function render({ pr, head, results }) {
++  if (pr) console.log(`PR: ${pr}\nHead: ${head}`);
++  if (!results.length) console.log("No failed checks on this head.");
++  const printAnnotations = (entries) => {
++    for (const note of entries) console.log(`  ${note.annotation_level}: ${note.path}:${note.start_line} ${note.message}`);
++  };
++  for (const report of results) {
++    console.log(`\n${report.name || report.url || "Check"}${report.status ? ` (${report.status})` : ""}`);
++    if (report.url && report.name) console.log(`  Check: ${report.url}`);
++    if (report.runId) console.log(`  Run: ${report.runId}`);
++    if (report.provider === "unsupported") console.log("  This check does not link to GitHub Actions or Depot CI logs.");
++    printAnnotations(report.annotations);
++    for (const { name, message } of report.workflowErrors) console.log(`  ${name}: ${message}`);
++    for (const job of report.jobs) {
++      console.log(`  Job: ${job.name} (${job.status})`);
++      for (const step of job.failedSteps) console.log(`    Failed step: ${step}`);
++      printAnnotations(job.annotations);
++      for (const line of job.logTail) console.log(`    ${line}`);
++    }
++    for (const argv of report.rerunCommands) console.log(`  Rerun: ${argv.map(shellWord).join(" ")}`);
++    for (const error of report.errors) console.log(`  Read failed: ${error}`);
++  }
++}
++
++async function main(argv, env) {
++  const options = await parse(argv);
++  if (!options) {
++    process.stdout.write(USAGE);
++    return 0;
++  }
++  const settingsPath = configPath(env);
++  const config = loadConfig(settingsPath);
++  const clients = new Map();
++  function clientFor({ owner, repo }) {
++    const { executable } = resolveGitHubCli(settingsFor(config, owner, repo), { env, settingsPath });
++    if (!clients.has(executable)) clients.set(executable, createGhClient(executable, { env }));
++    return clients.get(executable);
++  }
++  try {
++    const context = { maxLines: options.maxLines, clientFor, runs: new Map(), statuses: new Map(), checks: new Map() };
++    let targets = options.targets;
++    const payload = { results: [] };
++    if (options.pr) {
++      const pr = options.pr;
++      const github = createGitHub(clientFor(pr));
++      payload.pr = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
++      payload.head = await github.head(pr);
++      const { checks } = await github.commitChecks(pr, payload.head);
++      targets = checks.filter((check) => check.state === "failed").map((check) => targetForCheck(pr, check));
++    }
++    for (const target of targets) payload.results.push(await inspect(target, context));
++    if (options.json) console.log(JSON.stringify(payload, null, 2));
++    else render(payload);
++    return payload.results.some((result) => result.errors.length > 0) ? EXIT.queryFailed : 0;
++  } finally {
++    for (const client of clients.values()) client.close();
++  }
++}
++
++try {
++  process.exitCode = await main(process.argv.slice(2), process.env);
++} catch (error) {
++  if (!(isReadFailure(error) || error instanceof ConfigError || error instanceof UsageError)) throw error;
++  const message = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
++  process.stderr.write(`pr-logs: ${message}\n${error instanceof UsageError ? USAGE : ""}`);
++  process.exitCode = isReadFailure(error) ? EXIT.queryFailed : EXIT.usage;
 +}
 diff --git a/skills/watch-pr/scripts/pr-threads.mjs b/skills/watch-pr/scripts/pr-threads.mjs
 new file mode 100755
@@ -10284,17 +10697,18 @@ index 0000000000000000000000000000000000000000..14042cfb4838d5ca35b84930e01a1bcd
 +}
 diff --git a/skills/watch-pr/scripts/watch-run.mjs b/skills/watch-pr/scripts/watch-run.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..8b3b7924a4f85ee2c1ed9db7d07736f3467251f3
+index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e41cd39d9
 --- /dev/null
 +++ b/skills/watch-pr/scripts/watch-run.mjs
-@@ -0,0 +1,607 @@
+@@ -0,0 +1,653 @@
 +#!/usr/bin/env node
-+// Watches a GitHub Actions workflow run and prints a bounded verdict.
++// Watches a GitHub Actions or Depot CI run and prints a bounded verdict.
 +// See ../SKILL.md for flags and exit codes.
 +
 +import { basename, resolve } from "node:path";
 +import { pathToFileURL } from "node:url";
 +import { parseArgs } from "node:util";
++import { DepotError, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
 +import {
 +  DEFAULT_INTERVAL_SECONDS,
 +  MAX_QUERY_FAILURES,
@@ -10334,17 +10748,17 @@ index 0000000000000000000000000000000000000000..8b3b7924a4f85ee2c1ed9db7d07736f3
 +
 +const USAGE = `Usage: watch-run.mjs <run-id|url> [--repo OWNER/NAME] [--interval SECONDS] [--timeout SECONDS] [--until-job NAME]... [--stop-at-waiting] [--wait-for-approval] [--once]
 +
-+Waits for a GitHub Actions workflow run to finish or settle, then prints a concise verdict.
++Waits for a GitHub Actions or Depot CI run to finish or settle, then prints a concise verdict.
 +
-+  <run-id|url>       workflow run ID or URL (also --run ID|URL)
++  <run-id|url>       GitHub Actions run ID/URL or Depot CI dashboard URL (also --run ID|URL)
 +  --repo             OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
 +  --interval         seconds between ordinary polls; default 60, minimum 30 (lower values clamp to 30)
 +  --timeout          give up after this many seconds; default 3600, 0 waits without limit
 +  --until-job        repeatable job name (or "Workflow / Job") to wait for; settles with exit 0
 +                     once all named jobs succeed, even if downstream jobs are still waiting/running
-+  --stop-at-waiting  settle with exit 0 when only this run's own deployment approval jobs
++  --stop-at-waiting  GitHub Actions only: settle with exit 0 when only this run's own deployment approval jobs
 +                     remain (fails closed if any job failed); does not settle another run's gate
-+  --wait-for-approval  keep polling across approval gates (overrides --stop-at-waiting)
++  --wait-for-approval  GitHub Actions only: keep polling across approval gates (overrides --stop-at-waiting)
 +  --once             evaluate the current run state and exit without polling
 +
 +Exit: 0 passed or settled, 4 failed or cancelled, 6 blocked on deployment approval,
@@ -10403,7 +10817,11 @@ index 0000000000000000000000000000000000000000..8b3b7924a4f85ee2c1ed9db7d07736f3
 +  if (positionals.length && values.run !== undefined) throw new UsageError("name the workflow run once");
 +  const rawTarget = positionals[0] ?? values.run;
 +  if (rawTarget === undefined) throw new UsageError("name the workflow run: an ID or URL");
-+  const resolved = await parseRunTarget(rawTarget, { owner: values.owner, repo: values.repo });
++  const depot = parseDepotUrl(rawTarget);
++  if (depot && (values["stop-at-waiting"] || values["wait-for-approval"])) {
++    throw new UsageError("deployment approval options apply to GitHub Actions only");
++  }
++  const resolved = depot ? { target: depot } : await parseRunTarget(rawTarget, { owner: values.owner, repo: values.repo });
 +  if (resolved.error) throw new UsageError(resolved.error);
 +  const untilJobs = [...new Set(values["until-job"].map((name) => {
 +    const trimmed = name.trim();
@@ -10412,6 +10830,7 @@ index 0000000000000000000000000000000000000000..8b3b7924a4f85ee2c1ed9db7d07736f3
 +  }))];
 +  return {
 +    target: resolved.target,
++    depot,
 +    interval: clampInterval(seconds("interval", values.interval, { zero: false })),
 +    timeout: seconds("timeout", values.timeout, { zero: true }),
 +    untilJobs,
@@ -10424,28 +10843,21 @@ index 0000000000000000000000000000000000000000..8b3b7924a4f85ee2c1ed9db7d07736f3
 +function classifyJob(job) {
 +  const status = job.status ?? "unknown";
 +  const conclusion = job.conclusion ?? null;
-+  const link = job.html_url || "";
++  const base = { name: job.name, workflow: job.workflow, status, conclusion, link: job.html_url || "" };
 +  if (status === "waiting") {
-+    return { name: job.name, bucket: "waiting", status, conclusion, detail: "waiting", link };
++    return { ...base, bucket: "waiting", detail: "waiting" };
 +  }
 +  if (status !== "completed") {
 +    const bucket = status === "pending" ? "pending" : "active";
-+    return { id: job.id, name: job.name, bucket, status, conclusion, detail: status, link };
++    return { ...base, id: job.id, bucket, detail: status };
 +  }
 +  if (conclusion === "success") {
-+    return { name: job.name, bucket: "passed", status, conclusion, detail: "success", link };
++    return { ...base, bucket: "passed", detail: "success" };
 +  }
 +  if (conclusion === "skipped" || conclusion === "neutral") {
-+    return { name: job.name, bucket: "skipped", status, conclusion, detail: conclusion, link };
++    return { ...base, bucket: "skipped", detail: conclusion };
 +  }
-+  return {
-+    name: job.name,
-+    bucket: "failed",
-+    status,
-+    conclusion,
-+    detail: conclusion ?? "unknown",
-+    link,
-+  };
++  return { ...base, bucket: "failed", detail: conclusion ?? "unknown" };
 +}
 +
 +function partitionJobs(jobs) {
@@ -10458,7 +10870,8 @@ index 0000000000000000000000000000000000000000..8b3b7924a4f85ee2c1ed9db7d07736f3
 +}
 +
 +function matchesJobTarget(job, workflowName, target) {
-+  return job.name === target || (workflowName ? `${workflowName} / ${job.name}` === target : false);
++  const workflow = job.workflow ?? workflowName;
++  return job.name === target || Boolean(workflow && `${workflow} / ${job.name}` === target);
 +}
 +
 +function failureOutcome(failedJobs, prefix = "") {
@@ -10795,18 +11208,56 @@ index 0000000000000000000000000000000000000000..8b3b7924a4f85ee2c1ed9db7d07736f3
 +  return { target, run, jobs, buckets: partitionJobs(jobs) };
 +}
 +
++// Shared verdicts use "completed" plus a conclusion. Depot encodes both in one status.
++function depotRunState(status) {
++  switch (status) {
++    case "finished": return { status: "completed", conclusion: "success" };
++    case "failed": return { status: "completed", conclusion: "failure" };
++    case "cancelled":
++    case "skipped": return { status: "completed", conclusion: status };
++    case "running":
++    case "waiting":
++    case "queued": return { status };
++    default: return { status: "completed", conclusion: status ?? "unknown" };
++  }
++}
++
++async function fetchDepotState(target, resolved) {
++  const { run: metadata, workflowId } = resolved;
++  const snapshot = await depotStatus(target.org, metadata.run_id);
++  const { workflows, status, attempt } = selectDepotTarget(snapshot, { ...target, workflowId });
++  const jobs = workflows.flatMap((workflow) => workflow.jobs.map((job) => ({
++    id: job.job_id,
++    name: job.job_display_name,
++    workflow: workflow.name,
++    ...depotRunState(attempt?.status ?? job.status),
++    html_url: (attempt ?? job.attempts?.at(-1))?.view_url,
++  })));
++  const run = {
++    name: (workflows.length === 1 ? workflows[0].name : null) || `Depot CI run ${snapshot.run_id}`,
++    head_sha: metadata.head_sha || metadata.sha,
++    html_url: target.url,
++    ...depotRunState(status),
++  };
++  return { target, run, jobs, buckets: partitionJobs(jobs) };
++}
++
 +async function main(argv, env) {
 +  const options = await parse(argv);
 +  if (options === null) {
 +    process.stdout.write(USAGE);
 +    return 0;
 +  }
-+  const { target, interval, timeout, waitForApproval, once } = options;
-+  const settingsPath = configPath(env);
-+  const settings = settingsFor(loadConfig(settingsPath), target.owner, target.repo);
-+  const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
-+  const client = createGhClient(executable, { env });
-+  const base = `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`;
++  const { target, depot, interval, timeout, waitForApproval, once } = options;
++  let client, base, executable, source;
++  if (!depot) {
++    const settingsPath = configPath(env);
++    const settings = settingsFor(loadConfig(settingsPath), target.owner, target.repo);
++    ({ executable, source } = resolveGitHubCli(settings, { env, settingsPath }));
++    client = createGhClient(executable, { env });
++    base = `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`;
++  }
++  let depotRun;
 +
 +  const started = performance.now() / 1000;
 +  const elapsed = () => performance.now() / 1000 - started;
@@ -10822,13 +11273,21 @@ index 0000000000000000000000000000000000000000..8b3b7924a4f85ee2c1ed9db7d07736f3
 +      let view;
 +      let outcome;
 +      try {
-+        view = await fetchRunState(client, base, target);
++        view = depot
++          ? await fetchDepotState(depot, depotRun ??= await resolveDepotRun(depot))
++          : await fetchRunState(client, base, target);
 +        outcome = assessRun(view, options);
-+        if (outcome.kind === "waiting" && !waitForApproval) {
++        if (!depot && outcome.kind === "waiting" && !waitForApproval) {
 +          outcome = await assessApproval(client, base, view, outcome, options);
 +        }
 +        backoff.reset();
 +      } catch (error) {
++        if (error instanceof DepotError) {
++          process.stdout.write(formatBoundedBlock([
++            clip(`UNKNOWN: ${error.message}`, 400), `run: ${target.url}`,
++          ], []));
++          return EXIT.queryFailed;
++        }
 +        if (!(error instanceof QueryError)) throw error;
 +        if (error.rateLimit) {
 +          const decision = backoff.onRateLimit(error.rateLimit, { once, timedOut: timedOut(), timeout });
@@ -10882,7 +11341,7 @@ index 0000000000000000000000000000000000000000..8b3b7924a4f85ee2c1ed9db7d07736f3
 +      await sleep();
 +    }
 +  } finally {
-+    client.close();
++    client?.close();
 +  }
 +}
 +

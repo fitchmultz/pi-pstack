@@ -1,10 +1,11 @@
 #!/usr/bin/env node
-// Watches a GitHub Actions workflow run and prints a bounded verdict.
+// Watches a GitHub Actions or Depot CI run and prints a bounded verdict.
 // See ../SKILL.md for flags and exit codes.
 
 import { basename, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { parseArgs } from "node:util";
+import { DepotError, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
 import {
   DEFAULT_INTERVAL_SECONDS,
   MAX_QUERY_FAILURES,
@@ -44,17 +45,17 @@ const FAILED_CONCLUSIONS = new Set([
 
 const USAGE = `Usage: watch-run.mjs <run-id|url> [--repo OWNER/NAME] [--interval SECONDS] [--timeout SECONDS] [--until-job NAME]... [--stop-at-waiting] [--wait-for-approval] [--once]
 
-Waits for a GitHub Actions workflow run to finish or settle, then prints a concise verdict.
+Waits for a GitHub Actions or Depot CI run to finish or settle, then prints a concise verdict.
 
-  <run-id|url>       workflow run ID or URL (also --run ID|URL)
+  <run-id|url>       GitHub Actions run ID/URL or Depot CI dashboard URL (also --run ID|URL)
   --repo             OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
   --interval         seconds between ordinary polls; default 60, minimum 30 (lower values clamp to 30)
   --timeout          give up after this many seconds; default 3600, 0 waits without limit
   --until-job        repeatable job name (or "Workflow / Job") to wait for; settles with exit 0
                      once all named jobs succeed, even if downstream jobs are still waiting/running
-  --stop-at-waiting  settle with exit 0 when only this run's own deployment approval jobs
+  --stop-at-waiting  GitHub Actions only: settle with exit 0 when only this run's own deployment approval jobs
                      remain (fails closed if any job failed); does not settle another run's gate
-  --wait-for-approval  keep polling across approval gates (overrides --stop-at-waiting)
+  --wait-for-approval  GitHub Actions only: keep polling across approval gates (overrides --stop-at-waiting)
   --once             evaluate the current run state and exit without polling
 
 Exit: 0 passed or settled, 4 failed or cancelled, 6 blocked on deployment approval,
@@ -113,7 +114,11 @@ async function parse(argv) {
   if (positionals.length && values.run !== undefined) throw new UsageError("name the workflow run once");
   const rawTarget = positionals[0] ?? values.run;
   if (rawTarget === undefined) throw new UsageError("name the workflow run: an ID or URL");
-  const resolved = await parseRunTarget(rawTarget, { owner: values.owner, repo: values.repo });
+  const depot = parseDepotUrl(rawTarget);
+  if (depot && (values["stop-at-waiting"] || values["wait-for-approval"])) {
+    throw new UsageError("deployment approval options apply to GitHub Actions only");
+  }
+  const resolved = depot ? { target: depot } : await parseRunTarget(rawTarget, { owner: values.owner, repo: values.repo });
   if (resolved.error) throw new UsageError(resolved.error);
   const untilJobs = [...new Set(values["until-job"].map((name) => {
     const trimmed = name.trim();
@@ -122,6 +127,7 @@ async function parse(argv) {
   }))];
   return {
     target: resolved.target,
+    depot,
     interval: clampInterval(seconds("interval", values.interval, { zero: false })),
     timeout: seconds("timeout", values.timeout, { zero: true }),
     untilJobs,
@@ -134,28 +140,21 @@ async function parse(argv) {
 function classifyJob(job) {
   const status = job.status ?? "unknown";
   const conclusion = job.conclusion ?? null;
-  const link = job.html_url || "";
+  const base = { name: job.name, workflow: job.workflow, status, conclusion, link: job.html_url || "" };
   if (status === "waiting") {
-    return { name: job.name, bucket: "waiting", status, conclusion, detail: "waiting", link };
+    return { ...base, bucket: "waiting", detail: "waiting" };
   }
   if (status !== "completed") {
     const bucket = status === "pending" ? "pending" : "active";
-    return { id: job.id, name: job.name, bucket, status, conclusion, detail: status, link };
+    return { ...base, id: job.id, bucket, detail: status };
   }
   if (conclusion === "success") {
-    return { name: job.name, bucket: "passed", status, conclusion, detail: "success", link };
+    return { ...base, bucket: "passed", detail: "success" };
   }
   if (conclusion === "skipped" || conclusion === "neutral") {
-    return { name: job.name, bucket: "skipped", status, conclusion, detail: conclusion, link };
+    return { ...base, bucket: "skipped", detail: conclusion };
   }
-  return {
-    name: job.name,
-    bucket: "failed",
-    status,
-    conclusion,
-    detail: conclusion ?? "unknown",
-    link,
-  };
+  return { ...base, bucket: "failed", detail: conclusion ?? "unknown" };
 }
 
 function partitionJobs(jobs) {
@@ -168,7 +167,8 @@ function partitionJobs(jobs) {
 }
 
 function matchesJobTarget(job, workflowName, target) {
-  return job.name === target || (workflowName ? `${workflowName} / ${job.name}` === target : false);
+  const workflow = job.workflow ?? workflowName;
+  return job.name === target || Boolean(workflow && `${workflow} / ${job.name}` === target);
 }
 
 function failureOutcome(failedJobs, prefix = "") {
@@ -505,18 +505,56 @@ async function fetchRunState(client, base, target) {
   return { target, run, jobs, buckets: partitionJobs(jobs) };
 }
 
+// Shared verdicts use "completed" plus a conclusion. Depot encodes both in one status.
+function depotRunState(status) {
+  switch (status) {
+    case "finished": return { status: "completed", conclusion: "success" };
+    case "failed": return { status: "completed", conclusion: "failure" };
+    case "cancelled":
+    case "skipped": return { status: "completed", conclusion: status };
+    case "running":
+    case "waiting":
+    case "queued": return { status };
+    default: return { status: "completed", conclusion: status ?? "unknown" };
+  }
+}
+
+async function fetchDepotState(target, resolved) {
+  const { run: metadata, workflowId } = resolved;
+  const snapshot = await depotStatus(target.org, metadata.run_id);
+  const { workflows, status, attempt } = selectDepotTarget(snapshot, { ...target, workflowId });
+  const jobs = workflows.flatMap((workflow) => workflow.jobs.map((job) => ({
+    id: job.job_id,
+    name: job.job_display_name,
+    workflow: workflow.name,
+    ...depotRunState(attempt?.status ?? job.status),
+    html_url: (attempt ?? job.attempts?.at(-1))?.view_url,
+  })));
+  const run = {
+    name: (workflows.length === 1 ? workflows[0].name : null) || `Depot CI run ${snapshot.run_id}`,
+    head_sha: metadata.head_sha || metadata.sha,
+    html_url: target.url,
+    ...depotRunState(status),
+  };
+  return { target, run, jobs, buckets: partitionJobs(jobs) };
+}
+
 async function main(argv, env) {
   const options = await parse(argv);
   if (options === null) {
     process.stdout.write(USAGE);
     return 0;
   }
-  const { target, interval, timeout, waitForApproval, once } = options;
-  const settingsPath = configPath(env);
-  const settings = settingsFor(loadConfig(settingsPath), target.owner, target.repo);
-  const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
-  const client = createGhClient(executable, { env });
-  const base = `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`;
+  const { target, depot, interval, timeout, waitForApproval, once } = options;
+  let client, base, executable, source;
+  if (!depot) {
+    const settingsPath = configPath(env);
+    const settings = settingsFor(loadConfig(settingsPath), target.owner, target.repo);
+    ({ executable, source } = resolveGitHubCli(settings, { env, settingsPath }));
+    client = createGhClient(executable, { env });
+    base = `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`;
+  }
+  let depotRun;
 
   const started = performance.now() / 1000;
   const elapsed = () => performance.now() / 1000 - started;
@@ -532,13 +570,21 @@ async function main(argv, env) {
       let view;
       let outcome;
       try {
-        view = await fetchRunState(client, base, target);
+        view = depot
+          ? await fetchDepotState(depot, depotRun ??= await resolveDepotRun(depot))
+          : await fetchRunState(client, base, target);
         outcome = assessRun(view, options);
-        if (outcome.kind === "waiting" && !waitForApproval) {
+        if (!depot && outcome.kind === "waiting" && !waitForApproval) {
           outcome = await assessApproval(client, base, view, outcome, options);
         }
         backoff.reset();
       } catch (error) {
+        if (error instanceof DepotError) {
+          process.stdout.write(formatBoundedBlock([
+            clip(`UNKNOWN: ${error.message}`, 400), `run: ${target.url}`,
+          ], []));
+          return EXIT.queryFailed;
+        }
         if (!(error instanceof QueryError)) throw error;
         if (error.rateLimit) {
           const decision = backoff.onRateLimit(error.rateLimit, { once, timedOut: timedOut(), timeout });
@@ -592,7 +638,7 @@ async function main(argv, env) {
       await sleep();
     }
   } finally {
-    client.close();
+    client?.close();
   }
 }
 
