@@ -1,6 +1,6 @@
 ---
 name: watch-pr
-description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch workflow runs (watch-run)."
+description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch runs (watch-run); inspect failed CI (pr-logs)."
 ---
 
 # Watch a pull request
@@ -9,7 +9,7 @@ Read [the Pi execution contract](../../docs/harness/pi.md).
 
 Use the watcher to wait until one GitHub pull request can be merged, or to learn what blocks it. It checks four things on the head commit: the checks finished, the required reviewers signed off, the review threads are resolved, and GitHub can merge. Do not write your own check loop. Do not add separate reads after `gh pr checks --watch`.
 
-The watcher (`scripts/watch-pr.mjs`) only reads from GitHub. It does not merge, comment, rerun or resolve. Use the companion helper `scripts/pr-threads.mjs` when you explicitly want to list, reply to, or resolve review threads, and `scripts/watch-run.mjs` when waiting on a single GitHub Actions workflow run (such as a post-merge deploy with a manual production approval gate) using the same repository routing.
+The watcher (`scripts/watch-pr.mjs`) only reads from GitHub. It does not merge, comment, rerun, or resolve. Use `scripts/pr-threads.mjs` to list, reply to, or resolve review threads. Use `scripts/watch-run.mjs` to wait on a GitHub Actions or Depot CI run, and `scripts/pr-logs.mjs` to inspect failed checks.
 
 ## Start the watcher
 
@@ -116,15 +116,31 @@ The JSON receipt lists each item in order. `blocked` means the helper skipped th
 
 Exit codes for `pr-threads.mjs`: `0` success, `7` GitHub request failed or a batch item could not be completed, `64` invalid arguments, patch, or configuration.
 
+## Inspect failed CI (`pr-logs.mjs`)
+
+Pass a PR URL or number to inspect the failed checks on the current head commit. You can also pass one or more check, run, or job URLs:
+
+```bash
+node SKILL_DIRECTORY/scripts/pr-logs.mjs 123 --repo OWNER/REPO --max-lines 10
+node SKILL_DIRECTORY/scripts/pr-logs.mjs https://github.com/OWNER/REPO/actions/runs/123456789 https://depot.dev/orgs/ORG/workflows/WORKFLOW_ID --json
+```
+
+The report includes failed job and step names, available GitHub check annotations, and the last 20 lines of failure context per job. Change the line count with `--max-lines`. GitHub Actions uses `gh run view --job … --log-failed`. Depot uses `depot ci steps` and the log excerpts retained by `depot ci diagnose`. Install and authenticate the Depot CLI to read Depot CI data.
+
+`--json` prints the reports in a `results` array. Rerun commands are shown as argument arrays in JSON, or copyable commands in text. The script never executes them. For Depot job URLs, the retry command names the parent run and the selected job. For a workflow or run, it names the parent run and each workflow with failed jobs.
+
+Exit codes: `0` inspection complete, `7` a request failed, `64` invalid arguments or configuration.
+
 ## Watch a workflow run (`watch-run.mjs`)
 
-Use `scripts/watch-run.mjs` with `background_command` to wait on one GitHub Actions workflow run without writing a custom polling loop. It reuses `watch-pr.json` / `WATCH_PR_GH` CLI routing, strips ambient `GH_TOKEN`/`GITHUB_TOKEN`, and applies the same primary/secondary rate-limit backoff as `watch-pr.mjs`.
+Use `scripts/watch-run.mjs` with `background_command` to wait on one GitHub Actions or Depot CI run. For GitHub Actions it reuses `watch-pr.json` / `WATCH_PR_GH` CLI routing, strips ambient `GH_TOKEN`/`GITHUB_TOKEN`, and applies the same rate-limit backoff as `watch-pr.mjs`.
 
 ```json
 {"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-run.mjs https://github.com/OWNER/REPO/actions/runs/123456789"}
 ```
 
 - Name the run by URL (`https://github.com/OWNER/REPO/actions/runs/<id>`) or by numeric ID with `--repo OWNER/NAME` (defaults to the `origin` remote of the current directory).
+- For Depot CI, pass the dashboard URL (`https://depot.dev/orgs/ORG/workflows/ID`). Run, workflow, job (`?job=ID`), and attempt (`?job=ID&attempt=ID`) links are supported. The watcher looks up the parent run and polls `depot ci status` at the same interval. GitHub deployment approval flags do not apply to Depot.
 - `--interval SECONDS` sets the ordinary polling interval. The default is 60 and the minimum is 30 (lower positive values are clamped to 30 without error).
 - `--timeout SECONDS` ends the watch after that time. The default is 3600; `0` waits without limit.
 - `--until-job NAME` (repeatable) matches a job name or `"Workflow / Job"`. Once all targets pass, it exits `0` even if a downstream deployment still needs approval. While a target is blocked at or behind an approval gate, it exits `6`. If any target fails, is cancelled, times out, or is skipped, it exits `4`.
@@ -159,7 +175,7 @@ Each key is `*` for every repository, an owner, or `OWNER/REPO`. Each value can 
   - `{"name", "author", "verdict", "pass", "commit"}`: the newest comment or review by `author` that matches the `verdict` pattern must capture the text `pass`. The `commit` pattern must capture the head commit from the same text. A review that does not match `commit` counts for the commit that GitHub recorded for it. Each pattern is a JavaScript regular expression with one capture group.
 - `mergeWithoutApproval`: `true` when the user may merge although GitHub requires an approving review. The default is `false`, and that state then blocks with exit 6.
 
-The watcher rejects a file with an unknown key. `watch-pr.mjs`, `pr-threads.mjs`, and `watch-run.mjs` strip ambient `GH_TOKEN` and `GITHUB_TOKEN` before running the configured GitHub CLI so account-routing wrappers always use their selected account.
+The watcher rejects a file with an unknown key. `watch-pr.mjs`, `pr-threads.mjs`, `pr-logs.mjs`, and `watch-run.mjs` strip ambient `GH_TOKEN` and `GITHUB_TOKEN` before running the configured GitHub CLI so account-routing wrappers always use their selected account.
 
 ## Other watchers
 

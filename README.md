@@ -66,9 +66,11 @@ For a one-time status check, use `watch-pr.mjs --once` with one or more PRs and 
 
 ## Waiting on a workflow run
 
-`skills/watch-pr/scripts/watch-run.mjs` watches a GitHub Actions run. It exits `6` with `BLOCKED: deployment approval required` for the run's own gate, or `BLOCKED: concurrency is held by a run awaiting deployment approval` if another run holds the concurrency slot. The bounded verdict (20 lines, 2048 bytes) names the environment and whether the current GitHub account can approve. For a concurrency blocker, it also shows the holding run's URL and commit. Automatic wait timers and concurrency waits behind running jobs continue polling.
+`skills/watch-pr/scripts/watch-run.mjs` watches a GitHub Actions or Depot CI run. For GitHub Actions, it exits `6` with `BLOCKED: deployment approval required` for the run's own gate, or `BLOCKED: concurrency is held by a run awaiting deployment approval` if another run holds the concurrency slot. The bounded verdict (20 lines, 2048 bytes) names the environment and whether the current GitHub account can approve. For a concurrency blocker, it also shows the holding run's URL and commit. Automatic wait timers and concurrency waits behind running jobs continue polling.
 
 Use `--wait-for-approval` to keep polling through approvals. Use `--stop-at-waiting` to exit `0` with `SETTLED: waiting at deployment gate (...)` when only the watched run's own approval jobs remain. It still exits `6` for another run's gate. `--until-job NAME` exits `0` when the target jobs pass, even if a downstream deployment still needs approval. If a gate blocks a target, the watcher exits `6` unless you pass `--wait-for-approval`. See [the workflow run watcher reference](skills/watch-pr/SKILL.md#watch-a-workflow-run-watch-runmjs) for all verdicts and flags.
+
+Use `skills/watch-pr/scripts/pr-logs.mjs` with a PR or CI URL to find the failed jobs, steps, annotations, log excerpts, and rerun commands. See [the CI log commands](skills/watch-pr/SKILL.md#inspect-failed-ci-pr-logsmjs) for GitHub Actions and Depot CI examples.
 
 ## Synced workflow changes in 0.15.29
 

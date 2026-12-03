@@ -1,0 +1,203 @@
+import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import test from "node:test";
+import { fileURLToPath } from "node:url";
+
+const scripts = new URL("../skills/watch-pr/scripts/", import.meta.url);
+const fake = readFileSync(new URL("./fixtures/pr-logs-cli.mjs", import.meta.url), "utf8");
+const fakeClock = new URL("./fixtures/fast-clock.mjs", import.meta.url).href;
+const sha = "78acb52e0c871e5593e7be549be5c616d1ebbb63";
+const org = "0m123work0";
+const runId = "0depotrun0";
+const workflowId = "0workflow0";
+const jobId = "0depotjob0";
+const jobId2 = "0depotjob2";
+const attemptId = "0attempt01";
+const attemptId2 = "0attempt02";
+const depotUrl = `https://depot.dev/orgs/${org}/workflows/${workflowId}`;
+const depotJobUrl = `${depotUrl}?job=${jobId}&repo=acme%2Fapp`;
+const depotRunUrl = `https://depot.dev/orgs/${org}/workflows/${runId}`;
+const base = "repos/acme/app";
+const browser = "https://github.com/acme/app";
+const actionsUrl = `${browser}/actions/runs/5101128009`;
+const actionsJobId = 15390650321;
+const actionsJobUrl = `${actionsUrl}/job/${actionsJobId}`;
+const checkId = 15390650325;
+const checkId2 = 15390650326;
+const annotation = { path: "tests/server.test.ts", start_line: 12, end_line: 12,
+  annotation_level: "failure", title: "Test failed", message: "Expected 200, got 500" };
+
+const depotCommand = (...args) => ["ci", ...args, "--org", org, "--output", "json"].join(" ");
+const anno = (id) => `${base}/check-runs/${id}/annotations?per_page=100`;
+const checkPath = `${base}/commits/${sha}/check-runs?per_page=100`;
+const ghLogs = `run view --repo acme/app --job ${actionsJobId} --log-failed`;
+const metadata = { run_id: runId, repo: "acme/app", sha: "5aed318a8c17435f5979266a20f462d5afebcc321",
+  head_sha: sha, status: "failed", trigger: "pull_request" };
+const workflow = { workflow_id: workflowId, workflow_path: "ci.yml", name: "Depot CI", status: "failed" };
+const depotJob = (id, attempt, name) => ({
+  job_id: id, job_display_name: name, job_key: "ci.yml:tests:matrix-0", status: "failed",
+  attempts: [{ attempt_id: attempt, attempt: 1, status: "failed", view_url: `${depotUrl}?job=${id}&attempt=${attempt}` }],
+});
+const jobs = [depotJob(jobId, attemptId, "test (shard=6)"), depotJob(jobId2, attemptId2, "verify")];
+const depotStatus = { org_id: org, run_id: runId, status: "failed", workflows: [{ ...workflow, jobs }] };
+const actionsRun = { id: 5101128009, name: "CI", path: ".github/workflows/ci.yml", event: "pull_request", check_suite_id: 420,
+  status: "completed", conclusion: "failure", html_url: actionsUrl };
+const actionsJob = { id: actionsJobId, name: "test", run_id: actionsRun.id, status: "completed", conclusion: "failure",
+  html_url: actionsJobUrl, check_run_url: `https://api.github.com/${base}/check-runs/${actionsJobId}`,
+  steps: [
+    { number: 1, name: "Check out", status: "completed", conclusion: "success" },
+    { number: 2, name: "Run tests", status: "completed", conclusion: "failure" },
+  ] };
+const check = (id, name, provider, suite, details_url, html_url, conclusion = "failure") => ({
+  id, name, app: { slug: provider }, check_suite: { id: suite }, status: "completed", conclusion,
+  external_id: provider.startsWith("depot-checks") ? `ci:sr:${"a".repeat(64)}` : "e3829746-0a26-553b-9b39-f2daeab6595c",
+  details_url, html_url,
+});
+const depotCheck = check(checkId, "Depot CI / test (6)", "depot-checks-2", 421, depotJobUrl, `${browser}/runs/${checkId}`);
+const secondCheck = check(checkId2, "Depot CI / verify", "depot-checks", 421, `${depotUrl}?job=${jobId2}`, `${browser}/runs/${checkId2}`);
+const failedActions = check(actionsJobId, "test", "github-actions", 420, actionsJobUrl, actionsJobUrl);
+const passedActions = check(actionsJobId + 1, "lint", "github-actions", 420, actionsUrl, actionsUrl, "success");
+
+function fixture() {
+  const gh = {
+    graphql: { data: { data: { repository: { pullRequest: { headRefOid: sha } } } } },
+    [checkPath]: { data: { check_runs: [depotCheck, secondCheck, failedActions, passedActions] } },
+    [`${base}/commits/${sha}/status?per_page=100`]: { data: { statuses: [] } },
+    [`${base}/actions/runs?head_sha=${sha}&per_page=100`]: { data: { workflow_runs: [actionsRun] } },
+    [`${base}/actions/jobs/${actionsJobId}`]: { data: actionsJob },
+    [`${base}/actions/runs/${actionsRun.id}`]: { data: actionsRun },
+    [`${base}/actions/runs/${actionsRun.id}/jobs?per_page=100`]: { data: { jobs: [actionsJob] } },
+    [`${base}/check-runs/${checkId}`]: { data: depotCheck },
+    [anno(checkId)]: { pages: [[annotation], [{ ...annotation, message: "Second page" }]] },
+    [anno(checkId2)]: { data: [] },
+    [anno(actionsJobId)]: { data: [annotation] },
+    [ghLogs]: { text: "test\tRun tests\tfirst log line\ntest\tRun tests\tfailure one\ntest\tRun tests\tfailure two\n" },
+  };
+  const depot = {
+    [depotCommand("workflow", "show", workflowId)]: { data: { org_id: org, run: metadata, workflow, jobs } },
+    [depotCommand("workflow", "show", runId)]: { code: 1, stderr: "failed to get workflow: not_found: Workflow not found" },
+    [depotCommand("run", "show", runId)]: { data: { org_id: org, ...metadata } },
+    [depotCommand("status", runId)]: { data: depotStatus },
+  };
+  for (const id of [attemptId, attemptId2]) {
+    depot[depotCommand("steps", id)] = { data: { attempt_id: id, attempt_status: "failed", available: true,
+      steps: [{ number: 20, name: "Run workspace tests", status: "completed", conclusion: "failure" }] } };
+    depot[depotCommand("diagnose", "--attempt", id)] = { data: { state: "focused_failure", context: { run_id: runId },
+      representative_attempts: [{ attempt_id: id, run_id: runId, error_message: "test failed",
+        relevant_lines: ["start test", "assertion failed", "exit 1"].map((content, line_number) => ({
+          step_id: "7f8e9d10-3352-4fd6-ab01-044b226ea0de", content, line_number,
+        })) }] } };
+  }
+  return { "gh-work": gh, "gh-personal": gh, depot };
+}
+
+function run(t, script, args, responses = fixture(), { clock = false, env = {} } = {}) {
+  const dir = mkdtempSync(join(tmpdir(), "pr-logs-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const cli of Object.keys(responses)) {
+    writeFileSync(join(dir, cli), `#!${process.execPath}\n${fake}`, { mode: 0o755 });
+  }
+  const config = join(dir, "watch-pr.json");
+  writeFileSync(config, JSON.stringify({ "*": { gh: "gh-personal" }, acme: { gh: "gh-work" } }));
+  const responsesPath = join(dir, "fixture.json");
+  writeFileSync(responsesPath, JSON.stringify(responses));
+  const log = join(dir, "calls.ndjson");
+  const sleepLog = join(dir, "sleeps.txt");
+  writeFileSync(log, "");
+  writeFileSync(sleepLog, "");
+  const flags = clock ? ["--import", fakeClock] : [];
+  const result = spawnSync(process.execPath, [...flags, fileURLToPath(new URL(script, scripts)), ...args], {
+    encoding: "utf8", timeout: 15_000,
+    env: { ...process.env, PATH: `${dir}:${process.env.PATH}`, WATCH_PR_CONFIG: config, WATCH_PR_GH: "",
+      PR_LOGS_FIXTURE: responsesPath, PR_LOGS_FIXTURE_LOG: log, GH_TOKEN: "ambient", GITHUB_TOKEN: "ambient",
+      ...(clock ? { WATCH_PR_SLEEP_LOG: sleepLog } : {}), ...env },
+  });
+  assert.ifError(result.error);
+  return { ...result, calls: readFileSync(log, "utf8").split("\n").filter(Boolean).map(JSON.parse),
+    sleeps: readFileSync(sleepLog, "utf8").split("\n").filter(Boolean).map(Number) };
+}
+
+test("pr-logs selects failed checks on the PR head and prints bounded evidence and exact rerun arguments", (t) => {
+  const { status, stdout, stderr, calls } = run(t, "pr-logs.mjs", ["221", "--repo", "acme/app", "--max-lines", "2", "--json"]);
+  assert.equal(status, 0, `${stderr}\n${stdout}`);
+  const payload = JSON.parse(stdout);
+  assert.equal(payload.head, sha);
+  assert.equal(payload.pr, `${browser}/pull/221`);
+  const [depot, verify, actions] = payload.results;
+  assert.equal(payload.results.length, 3);
+  assert.equal(depot.name, "Depot CI / test (6)");
+  assert.equal(depot.runId, runId);
+  assert.deepEqual(depot.annotations.map(({ message }) => message), [annotation.message, "Second page"]);
+  assert.deepEqual(depot.jobs[0].failedSteps, ["Run workspace tests"]);
+  assert.deepEqual(depot.jobs[0].logTail, ["assertion failed", "exit 1"]);
+  assert.deepEqual(depot.rerunCommands, [["depot", "ci", "retry", runId, "--org", org, "--job", jobId]]);
+  assert.deepEqual(verify.rerunCommands, [["depot", "ci", "retry", runId, "--org", org, "--job", jobId2]]);
+  assert.deepEqual(actions.jobs[0].failedSteps, ["Run tests"]);
+  assert.deepEqual(actions.jobs[0].logTail, ["test\tRun tests\tfailure one", "test\tRun tests\tfailure two"]);
+  assert.deepEqual(actions.rerunCommands, [["gh-work", "run", "rerun", String(actionsRun.id), "--failed", "--repo", "acme/app"]]);
+  assert.ok(calls.every(({ cli }) => cli === "gh-work" || cli === "depot"));
+  assert.equal(calls.filter(({ key }) => key === depotCommand("workflow", "show", workflowId)).length, 1);
+  assert.deepEqual(calls.filter(({ argv }) => argv[1] === "status").map(({ argv }) => argv[2]), [runId]);
+  assert.ok(!calls.some(({ argv }) => argv.includes("rerun") || argv.includes("retry")));
+});
+
+test("pr-logs resolves check, workflow, and dispatch run URLs and keeps other reports when a log read fails", (t) => {
+  const responses = fixture();
+  responses["gh-personal"][ghLogs] = { code: 1, stderr: "failed to get job log: expired" };
+  const { status, stdout, calls } = run(t, "pr-logs.mjs", [actionsUrl, `${browser}/runs/${checkId}`, depotRunUrl],
+    responses, { env: { WATCH_PR_GH: "gh-personal" } });
+  assert.equal(status, 7);
+  assert.match(stdout, /Failed step: Run tests/);
+  assert.match(stdout, /Read failed: gh-personal run view --job \d+: failed to get job log: expired/);
+  assert.match(stdout, /failure: tests\/server.test.ts:12 Expected 200, got 500/);
+  assert.match(stdout, /Depot CI \/ test \(6\) \(failed\)/);
+  assert.match(stdout, new RegExp(`depot ci retry ${runId} --org ${org} --failed --workflow ${workflowId}`));
+  assert.ok(calls.some(({ key }) => key === `${base}/check-runs/${checkId}`));
+  assert.ok(calls.some(({ key }) => key === depotCommand("run", "show", runId)));
+  assert.ok(calls.some(({ key }) => key === checkPath)); // Direct Depot run looked up its GitHub annotations.
+});
+
+test("watch-run uses Depot's parent run ID and keeps the native watcher exit codes", (t) => {
+  const failed = run(t, "watch-run.mjs", ["--once", `${depotUrl}?job=${jobId}&attempt=${attemptId}`]);
+  assert.equal(failed.status, 4, failed.stdout);
+  assert.match(failed.stdout, /test \(shard=6\)/);
+  assert.doesNotMatch(failed.stdout, /failed: verify/);
+  assert.deepEqual(failed.calls.map(({ key }) => key), [
+    depotCommand("workflow", "show", workflowId), depotCommand("status", runId),
+  ]);
+
+  const responses = fixture();
+  const running = { ...depotStatus, status: "running", workflows: [] };
+  const finished = { ...depotStatus, status: "finished", workflows: [] };
+  responses.depot[depotCommand("status", runId)] = { sequence: [{ data: running }, { data: finished }] };
+  const pending = run(t, "watch-run.mjs", ["--once", depotRunUrl], responses);
+  assert.equal(pending.status, 8, pending.stdout);
+  assert.match(pending.stdout, /^PENDING:/);
+  const polled = run(t, "watch-run.mjs", [depotRunUrl, "--interval", "1"], responses, { clock: true });
+  assert.equal(polled.status, 0, polled.stdout);
+  assert.match(polled.stdout, /^PASSED$/m);
+  assert.deepEqual(polled.sleeps, [30_000]);
+  assert.equal(polled.calls.filter(({ key }) => key === depotCommand("run", "show", runId)).length, 1);
+});
+
+test("watch-run matches Workflow / Job targets on a Depot run URL", (t) => {
+  const responses = fixture();
+  const key = depotCommand("status", runId);
+  const finished = { ...workflow, status: "finished", jobs: [{ ...jobs[0], status: "finished" }] };
+  const args = ["--once", depotRunUrl, "--until-job", "Depot CI / test (shard=6)"];
+  responses.depot[key] = { data: { ...depotStatus, status: "finished", workflows: [finished] } };
+  const passed = run(t, "watch-run.mjs", args, responses);
+  assert.equal(passed.status, 0, passed.stdout);
+  assert.match(passed.stdout, /^PASSED\n/);
+  assert.match(passed.stdout, /^workflow: Depot CI \(completed\/success\)$/m);
+
+  const downstream = { workflow_id: "0deploy000", name: "Deploy", status: "running",
+    jobs: [{ ...jobs[0], job_id: "0deployjob", status: "waiting" }] };
+  responses.depot[key] = { data: { ...depotStatus, status: "running", workflows: [finished, downstream] } };
+  const settled = run(t, "watch-run.mjs", args, responses);
+  assert.equal(settled.status, 0, settled.stdout);
+  assert.match(settled.stdout, /^SETTLED: 1 target job passed/);
+});
