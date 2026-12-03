@@ -136,20 +136,29 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
   const client = createGhClient(executable, { env });
   const github = createGitHub(client);
   const reviewerChecks = settings.reviewers.map((rule) => rule.check).filter(Boolean);
+  const optionalChecks = settings.optionalChecks ?? [];
   const textReviewerRules = settings.reviewers.filter((rule) => rule.check === undefined);
   const needsTexts = textReviewerRules.length > 0;
   const empty = { workflows: [], required: [], missingWorkflows: [], missingRequired: [], undetermined: [], unreadable: [] };
   const workflowFiles = new Map();
   const requiredChecks = new Map();
+  const headFirstSeenAt = new Map();
   const cached = (cache, key, read) => {
     if (!cache.has(key)) cache.set(key, read().catch((error) => { cache.delete(key); throw error; }));
     return cache.get(key);
   };
   let startHead = null;
+  let initialObservedHead = null;
+  let supersededShaMove = null;
+  let activeMergeQueue = null;
   // With --sha, GitHub can still report the head before the push for a few
   // seconds; nothing is judged until the requested commit is the head.
   let headReached = sha === undefined;
   const shortSha = sha === undefined ? "" : sha.slice(0, 7);
+  const started = performance.now() / 1000;
+  const elapsed = () => performance.now() / 1000 - started;
+  const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
+  const timedOut = () => remaining() === 0;
 
   async function observe() {
     const facts = await github.pullRequest(pr);
@@ -159,37 +168,74 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
       configPath: settingsPath,
       mergeWithoutApproval: settings.mergeWithoutApproval,
       reviewerChecks,
+      optionalChecks,
       textReviewerRules,
       requiredChecksOnly,
       facts,
       checks: [],
+      queueChecks: [],
+      ejectedMergeQueue: null,
       expected: empty,
       reviewers: [],
     };
     if (facts.state !== "OPEN") return view;
     if (!headReached) {
-      if (facts.head.startsWith(sha)) headReached = true;
-      else return { ...view, waitingForHead: true };
+      if (facts.head.startsWith(sha)) {
+        headReached = true;
+      } else if (initialObservedHead === null || facts.head === initialObservedHead) {
+        initialObservedHead ??= facts.head;
+        return { ...view, waitingForHead: true };
+      } else {
+        headReached = true;
+        supersededShaMove = { from: initialObservedHead, to: facts.head };
+        startHead ??= initialObservedHead;
+      }
     }
     view.startHead = startHead ??= facts.head;
-    const [{ checks, runs }, files, required, texts] = await readTogether([
+    const nowElapsed = elapsed();
+    if (!headFirstSeenAt.has(facts.head)) headFirstSeenAt.set(facts.head, nowElapsed);
+    const elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
+
+    let ejectedMergeQueue = null;
+    if (facts.mergeQueue) {
+      activeMergeQueue = { ...facts.mergeQueue, prHead: facts.head };
+    } else if (activeMergeQueue && activeMergeQueue.prHead === facts.head) {
+      ejectedMergeQueue = activeMergeQueue;
+    } else if (activeMergeQueue && activeMergeQueue.prHead !== facts.head) {
+      activeMergeQueue = null;
+    }
+    view.ejectedMergeQueue = ejectedMergeQueue;
+
+    const queueHeadToInspect =
+      facts.mergeQueue?.state === "UNMERGEABLE"
+        ? facts.mergeQueue.headCommit
+        : ejectedMergeQueue?.headCommit ?? null;
+    const [{ checks, runs }, files, required, texts, queueCheckResult] = await readTogether([
       github.commitChecks(pr, facts.head),
       cached(workflowFiles, facts.head, () => github.workflowFiles(pr, facts.head)),
       cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
       needsTexts ? github.reviewTexts(pr) : [],
+      queueHeadToInspect && queueHeadToInspect !== facts.head
+        ? github.commitChecks(pr, queueHeadToInspect).catch(() => ({ checks: [] }))
+        : Promise.resolve({ checks: [] }),
     ]);
     view.checks = checks;
+    view.queueChecks = queueCheckResult.checks;
     view.expected = expectedChecks({ files, baseRef: facts.baseRef, runs, required, checks });
-    view.reviewers = reviewerStates(settings.reviewers, { head: facts.head, checks, texts });
+    view.reviewers = reviewerStates(settings.reviewers, {
+      head: facts.head,
+      baseRef: facts.baseRef,
+      checks,
+      texts,
+      elapsedOnHead,
+      isDraft: facts.isDraft,
+    });
     return view;
   }
 
-  const started = performance.now() / 1000;
-  const elapsed = () => performance.now() / 1000 - started;
-  const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
-  const timedOut = () => remaining() === 0;
-  const sleep = () => waitUntilElapsed(elapsed() + interval, { elapsed, remaining });
+  const sleep = (deadline = elapsed() + interval) => waitUntilElapsed(deadline, { elapsed, remaining });
   const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
+  const HEARTBEAT_SECONDS = 300;
   function queryBlocked(exitCode, reason) {
     const outcome = { kind: "blocked", exitCode, reason };
     const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
@@ -202,12 +248,30 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   const seen = new Set();
   let progress = null;
+  let lastProgressAt = 0;
+  function logProgress(line) {
+    const now = elapsed();
+    if (line !== progress) {
+      log(line);
+      progress = line;
+      lastProgressAt = now;
+    } else if (now - lastProgressAt >= HEARTBEAT_SECONDS) {
+      log(`${line} (${Math.floor(now)} s elapsed)`);
+      lastProgressAt = now;
+    }
+  }
   try {
     for (;;) {
       let view;
       let outcome;
       try {
         view = await observe();
+        if (supersededShaMove) {
+          const { from, to } = supersededShaMove;
+          supersededShaMove = null;
+          log(`head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)} while waiting for ${shortSha}; following ${to.slice(0, 7)}`);
+          progress = null;
+        }
         if (view.waitingForHead) {
           if (once || timedOut()) {
             const outcome = stillWaiting([`the head to reach ${shortSha}`], once ? "not ready" : `timed out after ${timeout} s`);
@@ -215,8 +279,7 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
             return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
           }
           const line = `waiting for the head to reach ${shortSha}: now ${view.facts.head.slice(0, 7)}`;
-          if (line !== progress) log(line);
-          progress = line;
+          logProgress(line);
           backoff.reset();
           await sleep();
           continue;
@@ -257,9 +320,16 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
         return { fields, text: render(fields, view) };
       }
       const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
-      if (line !== progress) log(line);
-      progress = line;
-      await sleep();
+      logProgress(line);
+      let wake = elapsed() + interval;
+      const pendingTextDeadlines = view.reviewers
+        .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
+        .map((reviewer) => (headFirstSeenAt.get(view.facts.head) ?? elapsed()) + reviewer.timeoutSeconds);
+      if (pendingTextDeadlines.length && outcome.waiting.length === pendingTextDeadlines.length) {
+        const capWake = Math.max(...pendingTextDeadlines);
+        if (capWake > elapsed()) wake = Math.min(wake, capWake);
+      }
+      await sleep(wake);
     }
   } finally {
     client.close();

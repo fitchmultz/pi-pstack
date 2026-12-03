@@ -14,6 +14,7 @@ import {
 } from "../skills/watch-pr/scripts/gh-client.mjs";
 import {
   ConfigError,
+  DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS,
   loadConfig,
   resolveGitHubCli,
   settingsFor,
@@ -28,34 +29,68 @@ import {
   parseSeverity,
   unaddressedIssueComments,
 } from "../skills/watch-pr/scripts/threads.mjs";
-import { partitionChecks, reviewerStates } from "../skills/watch-pr/scripts/verdict.mjs";
+import { matchesReviewerCheckName, partitionChecks, reviewerStates } from "../skills/watch-pr/scripts/verdict.mjs";
 
 const exampleConfig = fileURLToPath(new URL("../skills/watch-pr/config.example.json", import.meta.url));
 
-test("repo-config resolves gh/approval precedence, merges reviewers, and rejects unknown keys", () => {
+test("repo-config resolves gh/approval precedence, merges reviewers/optionalChecks, validates timeoutSeconds, and rejects invalid keys", () => {
   const temp = mkdtempSync(join(tmpdir(), "repo-config-test-"));
   try {
     const file = join(temp, "watch-pr.json");
     writeFileSync(file, JSON.stringify({
-      "*": { gh: "gh-personal", reviewers: [{ name: "Global Bot", check: "Global Bot" }] },
-      workos: { gh: "gh-work", reviewers: [{ name: "Org Bot", check: "Org Bot" }] },
-      "workos/tars": { mergeWithoutApproval: true, reviewers: [{ name: "TARS review", check: "TARS review" }] },
+      "*": { gh: "gh-personal", optionalChecks: ["Global Advisory"], reviewers: [{ name: "Global Bot", check: "Global Bot" }] },
+      workos: {
+        gh: "gh-work",
+        optionalChecks: ["TARS verification task"],
+        reviewers: [
+          { name: "Org Bot", check: "Org Bot" },
+          {
+            name: "Greptile",
+            author: "greptile-apps[bot]",
+            verdict: "Confidence Score: (\\d+/\\d+)",
+            pass: "5/5",
+            commit: "/commit/([0-9a-f]{40})",
+          },
+        ],
+      },
+      "workos/tars": {
+        mergeWithoutApproval: true,
+        optionalChecks: ["TARS verification task", "Nightly Smoke"],
+        reviewers: [
+          { name: "TARS review", check: "TARS review" },
+          {
+            name: "Custom Text Bot",
+            author: "custom[bot]",
+            verdict: "Score: (ok|bad)",
+            pass: "ok",
+            commit: "sha=([0-9a-f]{40})",
+            timeoutSeconds: 180,
+          },
+        ],
+      },
     }));
     const scopes = loadConfig(file);
     const tars = settingsFor(scopes, "workos", "tars");
     assert.equal(tars.gh, "gh-work");
     assert.equal(tars.mergeWithoutApproval, true);
+    assert.deepEqual(tars.optionalChecks, ["Global Advisory", "TARS verification task", "Nightly Smoke"]);
     assert.deepEqual(tars.reviewers.map((rule) => rule.name), [
       "Global Bot",
       "Org Bot",
+      "Greptile",
       "TARS review",
+      "Custom Text Bot",
     ]);
+    assert.equal(tars.reviewers.find((rule) => rule.name === "Greptile").timeoutSeconds, DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS);
+    assert.equal(DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS, 600);
+    assert.equal(tars.reviewers.find((rule) => rule.name === "Custom Text Bot").timeoutSeconds, 180);
 
     // Missing config file produces empty defaults.
     const empty = loadConfig(join(temp, "missing.json"));
     assert.deepEqual(settingsFor(empty, "workos", "tars"), {
       gh: null,
       mergeWithoutApproval: false,
+      optionalChecks: [],
       reviewers: [],
     });
 
@@ -69,6 +104,31 @@ test("repo-config resolves gh/approval precedence, merges reviewers, and rejects
     const unknownKey = join(temp, "unknown-key.json");
     writeFileSync(unknownKey, JSON.stringify({ workos: { unknownOption: true } }));
     assert.throws(() => loadConfig(unknownKey), ConfigError);
+
+    // Invalid timeoutSeconds values and check-rule timeoutSeconds fail fast with ConfigError.
+    const baseTextRule = {
+      name: "Greptile",
+      author: "greptile-apps[bot]",
+      verdict: "Confidence Score: (\\d+/\\d+)",
+      pass: "5/5",
+      commit: "/commit/([0-9a-f]{40})",
+    };
+    for (const badTimeout of [0, -1, -600, 1.5, "600", null, true, {}]) {
+      const badFile = join(temp, `bad-timeout-${String(badTimeout)}.json`);
+      writeFileSync(badFile, JSON.stringify({ workos: { reviewers: [{ ...baseTextRule, timeoutSeconds: badTimeout }] } }));
+      assert.throws(() => loadConfig(badFile), ConfigError, `expected ConfigError for timeoutSeconds=${JSON.stringify(badTimeout)}`);
+    }
+    const checkWithTimeout = join(temp, "check-with-timeout.json");
+    writeFileSync(checkWithTimeout, JSON.stringify({
+      workos: { reviewers: [{ name: "TARS review", check: "TARS review", timeoutSeconds: 600 }] },
+    }));
+    assert.throws(() => loadConfig(checkWithTimeout), ConfigError);
+
+    for (const badOptional of ["not-an-array", [""], [123]]) {
+      const badOptFile = join(temp, "bad-optional.json");
+      writeFileSync(badOptFile, JSON.stringify({ workos: { optionalChecks: badOptional } }));
+      assert.throws(() => loadConfig(badOptFile), ConfigError);
+    }
   } finally {
     rmSync(temp, { recursive: true, force: true });
   }
@@ -530,6 +590,16 @@ test("reviewerStates preserves check run links on failed and skipped reviewer ch
 });
 
 test("partitionChecks protects required and reviewer checks under --required-checks-only and fails closed otherwise", () => {
+  assert.equal(matchesReviewerCheckName({ name: "TARS review", workflow: null }, "TARS review", "readonly-main-followup"), true);
+  assert.equal(
+    matchesReviewerCheckName({ name: "TARS review (readonly-main-followup)", workflow: null }, "TARS review", "readonly-main-followup"),
+    true,
+  );
+  assert.equal(
+    matchesReviewerCheckName({ name: "TARS review (other-branch)", workflow: null }, "TARS review", "readonly-main-followup"),
+    false,
+  );
+
   const checks = [
     { name: "CI / required", workflow: null, state: "pending", detail: "in_progress" },
     { name: "TARS review", workflow: null, state: "failed", detail: "cancelled" },
@@ -545,6 +615,35 @@ test("partitionChecks protects required and reviewer checks under --required-che
   assert.deepEqual(buckets.pending.map((c) => c.name), ["CI / required"]);
   assert.deepEqual(buckets.failed.map((c) => c.name), ["TARS review", "Staging"]);
   assert.deepEqual(buckets.ignored.map((c) => c.name), ["Deploy to Production", "Canary"]);
+
+  // Stacked-PR reviewer check `TARS review (<baseRef>)` and optionalChecks work together while staying fail-closed.
+  const stackedBuckets = partitionChecks([
+    { name: "TARS review (readonly-main-followup)", workflow: null, state: "pending", detail: "in_progress" },
+    { name: "TARS verification task", workflow: null, state: "pending", detail: "in_progress" },
+  ], {
+    required: [],
+    reviewerChecks: ["TARS review", "TARS verification task"],
+    optionalChecks: ["TARS verification task"],
+    baseRef: "readonly-main-followup",
+  });
+  // Reviewer check in optionalChecks is still protected!
+  assert.deepEqual(stackedBuckets.ignored, []);
+  assert.deepEqual(stackedBuckets.pending.map((c) => c.name), [
+    "TARS review (readonly-main-followup)",
+    "TARS verification task",
+  ]);
+
+  const stackedOptional = partitionChecks([
+    { name: "TARS review (readonly-main-followup)", workflow: null, state: "pending", detail: "in_progress" },
+    { name: "TARS verification task", workflow: null, state: "pending", detail: "in_progress" },
+  ], {
+    required: [],
+    reviewerChecks: ["TARS review"],
+    optionalChecks: ["TARS verification task"],
+    baseRef: "readonly-main-followup",
+  });
+  assert.deepEqual(stackedOptional.pending.map((c) => c.name), ["TARS review (readonly-main-followup)"]);
+  assert.deepEqual(stackedOptional.ignored.map((c) => c.name), ["TARS verification task"]);
 
   // Fail-closed: without declared required checks or without --required-checks-only, nothing is ignored.
   const noRequired = partitionChecks(checks, {

@@ -8,7 +8,12 @@ import { join } from "node:path";
 
 export class ConfigError extends Error {}
 
-const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval"]);
+/** Default per-head stall timeout (10 minutes) for silent text-based reviewer rules. */
+export const DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS = 600;
+
+const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval", "optionalChecks"]);
+const TEXT_REVIEWER_REQUIRED_KEYS = ["author", "commit", "name", "pass", "verdict"];
+const TEXT_REVIEWER_ALLOWED_KEYS = new Set([...TEXT_REVIEWER_REQUIRED_KEYS, "timeoutSeconds"]);
 
 /** `WATCH_PR_CONFIG`, or `watch-pr.json` in the Pi agent directory. */
 export function configPath(env = process.env) {
@@ -36,22 +41,40 @@ function pattern(path, where, value) {
 
 function reviewer(path, where, value) {
   if (typeof value !== "object" || value === null || Array.isArray(value)) fail(path, `${where} must be an object`);
-  const keys = Object.keys(value).sort().join(",");
+  const rawKeys = Object.keys(value);
+  const keys = [...rawKeys].sort().join(",");
   const text = (key) => {
     if (typeof value[key] !== "string" || !value[key]) fail(path, `${where}.${key} must be a non-empty string`);
     return value[key];
   };
   if (keys === "check,name") return { name: text("name"), check: text("check") };
-  if (keys === "author,commit,name,pass,verdict") {
+  if ("check" in value && "timeoutSeconds" in value) {
+    fail(path, `${where}.timeoutSeconds is only supported on text-based reviewer rules`);
+  }
+  if (
+    rawKeys.every((key) => TEXT_REVIEWER_ALLOWED_KEYS.has(key)) &&
+    TEXT_REVIEWER_REQUIRED_KEYS.every((key) => key in value)
+  ) {
+    let timeoutSeconds = DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS;
+    if ("timeoutSeconds" in value) {
+      if (typeof value.timeoutSeconds !== "number" || !Number.isInteger(value.timeoutSeconds) || value.timeoutSeconds <= 0) {
+        fail(path, `${where}.timeoutSeconds must be a positive integer`);
+      }
+      timeoutSeconds = value.timeoutSeconds;
+    }
     return {
       name: text("name"),
       author: text("author"),
       verdict: pattern(path, `${where}.verdict`, text("verdict")),
       pass: text("pass"),
       commit: pattern(path, `${where}.commit`, text("commit")),
+      timeoutSeconds,
     };
   }
-  return fail(path, `${where} must have the keys name and check, or name, author, verdict, pass and commit`);
+  return fail(
+    path,
+    `${where} must have the keys name and check, or name, author, verdict, pass and commit (with optional timeoutSeconds)`,
+  );
 }
 
 /**
@@ -88,9 +111,15 @@ export function loadConfig(path) {
     if ("mergeWithoutApproval" in value && typeof value.mergeWithoutApproval !== "boolean") {
       fail(path, `"${scope}".mergeWithoutApproval must be true or false`);
     }
+    if ("optionalChecks" in value) {
+      if (!Array.isArray(value.optionalChecks) || value.optionalChecks.some((item) => typeof item !== "string" || !item)) {
+        fail(path, `"${scope}".optionalChecks must be a list of non-empty strings`);
+      }
+    }
     scopes.set(scope.toLowerCase(), {
       gh: value.gh,
       mergeWithoutApproval: value.mergeWithoutApproval,
+      optionalChecks: value.optionalChecks ?? [],
       reviewers: (value.reviewers ?? []).map((rule, index) => reviewer(path, `"${scope}".reviewers[${index}]`, rule)),
     });
   }
@@ -107,6 +136,7 @@ export function settingsFor(scopes, owner, repo) {
   return {
     gh: matching.map((scope) => scope.gh).filter(Boolean).at(-1) ?? null,
     mergeWithoutApproval: matching.map((scope) => scope.mergeWithoutApproval).filter((value) => value !== undefined).at(-1) ?? false,
+    optionalChecks: [...new Set(matching.flatMap((scope) => scope.optionalChecks ?? []))],
     reviewers: matching.flatMap((scope) => scope.reviewers),
   };
 }

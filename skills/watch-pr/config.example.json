@@ -5,13 +5,15 @@
   },
   "my-company": {
     "gh": "gh-work",
+    "optionalChecks": ["Optional Preview Deploy"],
     "reviewers": [
       {
         "name": "Greptile",
         "author": "greptile-apps[bot]",
         "verdict": "Confidence Score: (\\d+/\\d+)",
         "pass": "5/5",
-        "commit": "/commit/([0-9a-f]{40})"
+        "commit": "/commit/([0-9a-f]{40})",
+        "timeoutSeconds": 600
       }
     ]
   },

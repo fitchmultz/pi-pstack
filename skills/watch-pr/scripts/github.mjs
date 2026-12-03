@@ -12,6 +12,7 @@ const PULL_REQUEST = `query($owner:String!,$repo:String!,$number:Int!,$endCursor
     url state isDraft mergedAt mergeable mergeStateStatus reviewDecision headRefOid baseRefName
     author{__typename login}
     mergeCommit{oid}
+    mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
     comments(last:100){
       pageInfo{hasPreviousPage}
       nodes{
@@ -104,12 +105,23 @@ export function createGitHub(executableOrClient, options) {
         rawIssueComments = commentPages.flatMap((page) => pullRequestNode(page, pr).comments?.nodes ?? []);
       }
       const issueComments = rawIssueComments.map((comment) => normalizeIssueComment(comment, head));
+      const mergeQueue = last.mergeQueueEntry
+        ? {
+            id: last.mergeQueueEntry.id ?? null,
+            state: last.mergeQueueEntry.state ?? null,
+            position: last.mergeQueueEntry.position ?? null,
+            estimatedTimeToMerge: last.mergeQueueEntry.estimatedTimeToMerge ?? null,
+            headCommit: last.mergeQueueEntry.headCommit?.oid ?? null,
+            rollupState: last.mergeQueueEntry.headCommit?.statusCheckRollup?.state ?? null,
+          }
+        : null;
       return {
         url: last.url,
         state: last.state,
         isDraft: last.isDraft,
         mergedAt: last.mergedAt,
         mergeCommit: last.mergeCommit?.oid ?? null,
+        mergeQueue,
         mergeable: last.mergeable,
         mergeState: last.mergeStateStatus,
         reviewDecision: last.reviewDecision || null,

@@ -1647,3 +1647,341 @@ test("EXIT.reviewerRejected surfaces the failing or skipped reviewer check run U
     rejected.out,
   );
 });
+
+test("--sha follows a newly observed commit when head moves from pre-push A to amended/new commit C", () => {
+  const REQUESTED_SHA = "13cdff5888888888888888888888888888888888";
+  const AMENDED_HEAD = "288112b999999999999999999999999999999999";
+  const prePush = {
+    pullRequest: open({ headRefOid: OLD }),
+    checkRuns: [check(DURABLE, "failure"), check(CURSOR, "success")],
+  };
+  const amendedBlocked = {
+    pullRequest: open({ headRefOid: AMENDED_HEAD }),
+    checkRuns: reviewersPassed(),
+    threads: [thread("src/worker.ts", 55, "**blocks · high** Unchecked null on amended head.")],
+  };
+
+  // Poll 1 sees stale pre-push OLD; poll 2 sees AMENDED_HEAD (!== REQUESTED_SHA).
+  // Must log the move and evaluate AMENDED_HEAD immediately instead of spinning to --timeout.
+  const blockedOnAmended = watch([prePush, amendedBlocked], {
+    args: ["--sha", REQUESTED_SHA.slice(0, 7), "--interval", "60", "--timeout", "3600"],
+  });
+  assert.equal(blockedOnAmended.code, 3, blockedOnAmended.out);
+  assert.equal(blockedOnAmended.sleeps.length, 1);
+  assert.deepEqual(
+    blockedOnAmended.lines.slice(0, 2).map((line) => line.replace(/^\S+ /, "")),
+    [
+      `waiting for the head to reach ${REQUESTED_SHA.slice(0, 7)}: now ${OLD.slice(0, 7)}`,
+      `head moved from ${OLD.slice(0, 7)} to ${AMENDED_HEAD.slice(0, 7)} while waiting for ${REQUESTED_SHA.slice(0, 7)}; following ${AMENDED_HEAD.slice(0, 7)}`,
+    ],
+  );
+  assert.equal(verdict(blockedOnAmended)[0], "BLOCKED: 1 unresolved review thread");
+  assert.equal(
+    verdict(blockedOnAmended)[2],
+    `commit: ${AMENDED_HEAD} (head moved during this watch; it started on ${OLD.slice(0, 7)})`,
+  );
+
+  // Same supersede path when C is green -> READY on C without hanging.
+  const amendedReady = {
+    pullRequest: open({ headRefOid: AMENDED_HEAD }),
+    checkRuns: reviewersPassed(),
+  };
+  const readyOnAmended = watch([prePush, amendedReady], {
+    args: ["--sha", REQUESTED_SHA, "--interval", "60", "--timeout", "3600"],
+  });
+  assert.equal(readyOnAmended.code, 0, readyOnAmended.out);
+  assert.equal(verdict(readyOnAmended)[0], "READY");
+  assert.equal(
+    verdict(readyOnAmended)[2],
+    `commit: ${AMENDED_HEAD} (head moved during this watch; it started on ${OLD.slice(0, 7)})`,
+  );
+
+  // --once remains deterministic and honest whenever current head !== --sha.
+  const onceOnAmended = watch([amendedReady], { args: ["--sha", REQUESTED_SHA, "--once"] });
+  assert.equal(onceOnAmended.code, 5);
+  assert.equal(onceOnAmended.lines[0], `BLOCKED: not ready; waiting for: the head to reach ${REQUESTED_SHA.slice(0, 7)}`);
+});
+
+test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs and stays protected under --required-checks-only", () => {
+  const BASE = "readonly-main-followup";
+  const SUFFIXED = `TARS review (${BASE})`;
+  const stackedConfig = {
+    "*": { gh: "gh-work" },
+    "workos/alto": {
+      mergeWithoutApproval: true,
+      reviewers: [{ name: "TARS review", check: "TARS review" }],
+    },
+  };
+  const rules = [{ type: "required_status_checks", parameters: { required_status_checks: [{ context: "Depot CI / verify" }] } }];
+  const pr = open({ url: "https://github.com/workos/alto/pull/3488", baseRefName: BASE });
+
+  // 1. Passed on suffixed check -> READY.
+  const passed = watch([{
+    pullRequest: pr,
+    rules,
+    checkRuns: [check("Depot CI / verify", "success"), check(SUFFIXED, "success")],
+  }], { repo: "workos/alto", config: stackedConfig, args: ["--once", "--required-checks-only"] });
+  assert.equal(passed.code, 0, passed.out);
+  assert.equal(passed.lines[0], "READY");
+  assert.ok(passed.lines.includes(`  TARS review: passed on ${HEAD.slice(0, 7)}`));
+
+  // 2. Pending on suffixed check -> protected even under --required-checks-only (waits, exit 5).
+  const pending = watch([{
+    pullRequest: pr,
+    rules,
+    checkRuns: [
+      check("Depot CI / verify", "success"),
+      check(SUFFIXED, null, 4401, "in_progress"),
+      check("Optional Bench", null, 4402, "in_progress"),
+    ],
+  }], { repo: "workos/alto", config: stackedConfig, args: ["--once", "--required-checks-only"] });
+  assert.equal(pending.code, 5, pending.out);
+  assert.match(pending.lines[0], /TARS review: running on abe04d4/);
+  assert.ok(pending.lines.includes("  optional (ignored): Optional Bench (in_progress)"));
+
+  // 3. Failed or cancelled on suffixed check -> fail-closed even under --required-checks-only.
+  const failedCheck = {
+    ...check(SUFFIXED, "failure", 4403),
+    html_url: "https://github.com/workos/alto/runs/777001",
+  };
+  const failed = watch([{
+    pullRequest: pr,
+    rules,
+    checkRuns: [check("Depot CI / verify", "success"), failedCheck],
+  }], { repo: "workos/alto", config: stackedConfig, args: ["--once", "--required-checks-only"] });
+  assert.equal(failed.code, 4, failed.out);
+  assert.ok(failed.lines.includes(`  TARS review: failure on ${HEAD.slice(0, 7)} https://github.com/workos/alto/runs/777001`));
+
+  const cancelled = watch([{
+    pullRequest: pr,
+    rules,
+    checkRuns: [check("Depot CI / verify", "success"), check(SUFFIXED, "cancelled", 4404)],
+  }], { repo: "workos/alto", config: stackedConfig, args: ["--once", "--required-checks-only"] });
+  assert.equal(cancelled.code, 4, cancelled.out);
+
+  // 4. Skipped/neutral on suffixed check -> rejected (exit 8) with check run link.
+  const skippedCheck = {
+    ...check(SUFFIXED, "skipped", 4405),
+    html_url: "https://github.com/workos/alto/runs/777002",
+  };
+  const skipped = watch([{
+    pullRequest: pr,
+    rules,
+    checkRuns: [check("Depot CI / verify", "success"), skippedCheck],
+  }], { repo: "workos/alto", config: stackedConfig, args: ["--once"] });
+  assert.equal(skipped.code, 8, skipped.out);
+  assert.equal(skipped.lines[0], `BLOCKED: TARS review did not sign off: skipped on ${HEAD.slice(0, 7)}, not a sign-off`);
+  assert.ok(
+    skipped.lines.includes(`  TARS review: skipped on ${HEAD.slice(0, 7)}, not a sign-off https://github.com/workos/alto/runs/777002`),
+  );
+
+  // 5. A suffix for a DIFFERENT branch does NOT satisfy the reviewer rule.
+  const wrongBase = watch([{
+    pullRequest: pr,
+    checkRuns: [check("Depot CI / verify", "success"), check("TARS review (unrelated-branch)", "success")],
+  }], { repo: "workos/alto", config: stackedConfig, args: ["--once"] });
+  assert.equal(wrongBase.code, 5, wrongBase.out);
+  assert.match(wrongBase.lines[0], /TARS review: not started on abe04d4/);
+});
+
+test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap without aborting CI early or breaking --once", () => {
+  const greptileOn = (sha, score = "5/5") => ({
+    user: { login: "greptile-apps[bot]" },
+    updated_at: "2026-11-10T16:30:56Z",
+    body: `Confidence Score: ${score} (https://github.com/acme/app/commit/${sha})`,
+  });
+  const ciPending = {
+    pullRequest: open({ url: "https://github.com/acme/app/pull/3481" }),
+    checkRuns: [check("Review bot", "success"), check("Depot CI / verify", null, 5001, "in_progress")],
+  };
+  const ciGreenNoGreptile = {
+    pullRequest: open({ url: "https://github.com/acme/app/pull/3481" }),
+    checkRuns: [check("Review bot", "success"), check("Depot CI / verify", "success")],
+    comments: [],
+  };
+  const ciGreenStaleGreptile = {
+    ...ciGreenNoGreptile,
+    comments: [greptileOn(OLD, "5/5")],
+  };
+  const ciGreenSignedGreptile = {
+    ...ciGreenNoGreptile,
+    comments: [greptileOn(HEAD, "5/5")],
+  };
+
+  // Test 8: --once (and --once --json) on a brand-new commit (elapsedOnHead === 0) stays pending (exit 5), never UNKNOWN.
+  const onceFresh = watch([ciGreenNoGreptile], { repo: "acme/app", args: ["--once"] });
+  assert.equal(onceFresh.code, 5, onceFresh.out);
+  assert.equal(onceFresh.lines[0], "BLOCKED: not ready; waiting for: Greptile: no review found");
+
+  const onceFreshJson = JSON.parse(watch([ciGreenStaleGreptile], { repo: "acme/app", args: ["--once", "--json"] }).out);
+  assert.equal(onceFreshJson.exitCode, 5);
+  assert.equal(onceFreshJson.kind, "blocked");
+  assert.equal(onceFreshJson.reviewers.find((r) => r.name === "Greptile").state, "pending");
+  assert.equal(onceFreshJson.reviewers.find((r) => r.name === "Greptile").timeoutSeconds, 600);
+
+  // Test 3: Greptile signing off within 600s (at poll 5 = 240s) -> READY (exit 0).
+  const signedWithinCap = watch(
+    [ciPending, ciGreenNoGreptile, ciGreenNoGreptile, ciGreenNoGreptile, ciGreenSignedGreptile],
+    { repo: "acme/app", args: ["--interval", "60", "--timeout", "3600"] },
+  );
+  assert.equal(signedWithinCap.code, 0, signedWithinCap.out);
+  assert.equal(verdict(signedWithinCap)[0], "READY");
+  assert.equal(signedWithinCap.sleeps.length, 4);
+
+  // Test 4 & Test 7a: CI green at 3 min (poll 4 = 180s) + Greptile stall ("5/5 on <olderSha>, not on this commit")
+  // -> exits at 600s (not 3600s!) with UNKNOWN (exit 9), and logs a 300s heartbeat while waiting unchanged.
+  const ciGreenAt3MinStale = watch(
+    [
+      { ...ciPending, comments: [greptileOn(OLD, "5/5")] }, // 0s
+      { ...ciPending, comments: [greptileOn(OLD, "5/5")] }, // 60s
+      { ...ciPending, comments: [greptileOn(OLD, "5/5")] }, // 120s
+      ciGreenStaleGreptile, // 180s onward (repeats)
+    ],
+    { repo: "acme/app", args: ["--interval", "60", "--timeout", "3600"] },
+  );
+  assert.equal(ciGreenAt3MinStale.code, 9, ciGreenAt3MinStale.out);
+  const totalSimulatedSeconds = ciGreenAt3MinStale.sleeps.reduce((sum, ms) => sum + ms, 0) / 1000;
+  assert.ok(totalSimulatedSeconds >= 599 && totalSimulatedSeconds <= 601, `expected ~600s wait, got ${totalSimulatedSeconds}s`);
+  assert.match(
+    verdict(ciGreenAt3MinStale)[0],
+    /^UNKNOWN: Greptile: no review on abe04d4 after 60\d s \(timeout 600 s; 5\/5 on 11a9aa0, not on this commit\)$/,
+  );
+  // Waiting text stopped changing at 180s; 300s later (480s) a heartbeat pulse was logged.
+  assert.ok(
+    ciGreenAt3MinStale.lines.some((line) => /waiting on abe04d4: Greptile: 5\/5 on 11a9aa0, not on this commit \(\d+ s elapsed\)$/.test(line)),
+    `expected 300s heartbeat line in:\n${ciGreenAt3MinStale.out}`,
+  );
+
+  // Test 7b: "no review found" stall state also exits 9 at 600s with UNKNOWN.
+  const noReviewStall = watch([ciGreenNoGreptile], {
+    repo: "acme/app",
+    args: ["--interval", "60", "--timeout", "3600"],
+  });
+  assert.equal(noReviewStall.code, 9, noReviewStall.out);
+  assert.match(
+    verdict(noReviewStall)[0],
+    /^UNKNOWN: Greptile: no review on abe04d4 after 60\d s \(timeout 600 s; no review found\)$/,
+  );
+
+  // Test 5: CI green at 12 min (poll 13 = 720s) + Greptile stall -> does NOT abort at 10 min while CI is pending;
+  // exits immediately on poll 13 (12 sleeps = ~720s) with 0s extra delay once CI settles.
+  const ciGreenAt12Min = watch(
+    [...Array.from({ length: 12 }, () => ciPending), ciGreenNoGreptile],
+    { repo: "acme/app", args: ["--interval", "60", "--timeout", "3600"] },
+  );
+  assert.equal(ciGreenAt12Min.code, 9, ciGreenAt12Min.out);
+  assert.equal(ciGreenAt12Min.sleeps.length, 12);
+  assert.match(
+    verdict(ciGreenAt12Min)[0],
+    /^UNKNOWN: Greptile: no review on abe04d4 after 72\d s \(timeout 600 s; no review found\)$/,
+  );
+
+  // Test 6: Head SHA advancing mid-watch (at 8 min = poll 9, OLD -> HEAD) resets headFirstSeenAt,
+  // giving the new head a full fresh 600s window instead of expiring 2 min later at 600s total.
+  const oldNoGreptile = {
+    pullRequest: open({ url: "https://github.com/acme/app/pull/3481", headRefOid: OLD }),
+    checkRuns: [check("Review bot", "success"), check("Depot CI / verify", "success")],
+    comments: [],
+  };
+  const headResetThenPass = watch(
+    [
+      ...Array.from({ length: 8 }, () => oldNoGreptile), // 0s..420s on OLD (8 polls = 480s before poll 9)
+      ...Array.from({ length: 4 }, () => ciGreenNoGreptile), // 480s..660s on HEAD (only 0s..180s on HEAD!)
+      ciGreenSignedGreptile, // 720s total (240s on HEAD < 600s cap) -> READY!
+    ],
+    { repo: "acme/app", args: ["--interval", "60", "--timeout", "3600"] },
+  );
+  assert.equal(headResetThenPass.code, 0, headResetThenPass.out);
+  assert.equal(verdict(headResetThenPass)[0], "READY");
+  assert.equal(
+    verdict(headResetThenPass)[2],
+    `commit: ${HEAD} (head moved during this watch; it started on ${OLD.slice(0, 7)})`,
+  );
+
+  // Actionable blockers (threads, failing checks, conflicts) still take precedence over a timed-out text reviewer.
+  const threadAfterStall = watch(
+    [...Array.from({ length: 10 }, () => ciPending), { ...ciGreenNoGreptile, threads: [thread("src/a.ts", 10, "Fix leak")] }],
+    { repo: "acme/app", args: ["--interval", "60", "--timeout", "3600"] },
+  );
+  assert.equal(threadAfterStall.code, 3, threadAfterStall.out);
+  assert.equal(verdict(threadAfterStall)[0], "BLOCKED: 1 unresolved review thread");
+});
+
+test("optionalChecks settles named advisory checks on stacked branches and mergeQueueEntry tracks merge-queue outcomes", () => {
+  const QUEUE_SHA = "4bb79d38ac92ef62b2d35f24b8a1ec284941db97";
+  const altoConfig = {
+    "*": { gh: "gh-work" },
+    "workos/alto": {
+      mergeWithoutApproval: true,
+      optionalChecks: ["TARS verification task"],
+      reviewers: [{ name: "TARS review", check: "TARS review" }],
+    },
+  };
+  const stackedPr = open({ url: "https://github.com/workos/alto/pull/3482", baseRefName: "stacked-feature" });
+
+  // 1. optionalChecks ignores pending "TARS verification task" even when GitHub declares 0 required checks on stacked branch.
+  const stackedReady = watch([{
+    pullRequest: stackedPr,
+    rules: [],
+    checkRuns: [
+      check("Depot CI / verify", "success"),
+      check("TARS review (stacked-feature)", "success"),
+      check("TARS verification task", null, 7001, "in_progress"),
+    ],
+  }], { repo: "workos/alto", config: altoConfig, args: ["--once"] });
+  assert.equal(stackedReady.code, 0, stackedReady.out);
+  assert.ok(stackedReady.lines.includes("  optional (ignored): TARS verification task (in_progress)"));
+
+  // Explicit failure of an optionalCheck still blocks with exit 4.
+  const stackedOptFailed = watch([{
+    pullRequest: stackedPr,
+    rules: [],
+    checkRuns: [
+      check("Depot CI / verify", "success"),
+      check("TARS review (stacked-feature)", "success"),
+      check("TARS verification task", "failure", 7002),
+    ],
+  }], { repo: "workos/alto", config: altoConfig, args: ["--once"] });
+  assert.equal(stackedOptFailed.code, 4, stackedOptFailed.out);
+
+  // 2. Merge queue: waits while AWAITING_CHECKS, then exits 0 (MERGED) when GitHub merges it.
+  const inQueue = {
+    pullRequest: open({
+      url: "https://github.com/workos/alto/pull/3482",
+      mergeQueueEntry: { id: "MQE_1", state: "AWAITING_CHECKS", position: 1, headCommit: { oid: QUEUE_SHA } },
+    }),
+    checkRuns: [check("Depot CI / verify", "success"), check("TARS review", "success")],
+  };
+  const merged = {
+    pullRequest: open({
+      url: "https://github.com/workos/alto/pull/3482",
+      state: "MERGED",
+      mergedAt: "2026-12-03T20:45:00Z",
+      mergeCommit: { oid: QUEUE_SHA },
+    }),
+  };
+  const queueLanded = watch([inQueue, merged], {
+    repo: "workos/alto",
+    config: altoConfig,
+    args: ["--interval", "60"],
+  });
+  assert.equal(queueLanded.code, 0, queueLanded.out);
+  assert.match(queueLanded.lines[0], /waiting on abe04d4: merge queue \(#1, AWAITING_CHECKS on 4bb79d3\)$/);
+  assert.equal(verdict(queueLanded)[0], "MERGED");
+
+  // 3. Merge queue ejection on same head surfaces failed queue-commit checks instead of falsely returning READY.
+  const ejectedWithQueueFailure = {
+    pullRequest: open({ url: "https://github.com/workos/alto/pull/3482", mergeQueueEntry: null }),
+    queueHead: QUEUE_SHA,
+    checkRuns: [check("Depot CI / verify", "success"), check("TARS review", "success")],
+    queueCheckRuns: [check("Depot CI / local-stack", "failure", 7010)],
+  };
+  const ejected = watch([inQueue, ejectedWithQueueFailure], {
+    repo: "workos/alto",
+    config: altoConfig,
+    args: ["--interval", "60"],
+  });
+  assert.equal(ejected.code, 4, ejected.out);
+  assert.equal(verdict(ejected)[0], "BLOCKED: ejected from merge queue: 1 check failed on queue commit 4bb79d3");
+  assert.ok(verdict(ejected).some((line) => line.includes("failed: [merge queue] Depot CI / local-stack (failure)")));
+});
