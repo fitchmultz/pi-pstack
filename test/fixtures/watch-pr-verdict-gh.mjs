@@ -126,9 +126,13 @@ if (argv[1] === "graphql") {
   const path = argv[1];
   if (!argv.includes("--paginate")) throw new Error(`REST read without --paginate: ${path}`);
   const sha = state.pullRequest.headRefOid;
+  const queueSha = state.queueHead ?? state.pullRequest.mergeQueueEntry?.headCommit?.oid ?? null;
   if (path.includes(`/commits/${sha}/check-runs`)) print({ check_runs: state.checkRuns ?? [] });
   else if (path.includes(`/commits/${sha}/status`)) print({ statuses: state.statuses ?? [] });
   else if (path.includes(`/actions/runs?head_sha=${sha}`)) print({ workflow_runs: state.runs ?? [] });
+  else if (queueSha && path.includes(`/commits/${queueSha}/check-runs`)) print({ check_runs: state.queueCheckRuns ?? [] });
+  else if (queueSha && path.includes(`/commits/${queueSha}/status`)) print({ statuses: state.queueStatuses ?? [] });
+  else if (queueSha && path.includes(`/actions/runs?head_sha=${queueSha}`)) print({ workflow_runs: state.queueRuns ?? [] });
   else if (path.includes("/rules/branches/")) print(state.rules ?? []);
   else if (path.includes("/branches/")) print(state.branch ?? { protection: { enabled: false } });
   else if (/\/issues\/\d+\/comments/.test(path)) print(state.comments ?? []);

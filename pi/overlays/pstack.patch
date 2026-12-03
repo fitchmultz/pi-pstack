@@ -6828,10 +6828,10 @@ index 583fe48499c8f8f71bd2deef4228d1f0129c03c7..3437467331de58a0f302b977c940eaf0
  Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 diff --git a/skills/watch-pr/SKILL.md b/skills/watch-pr/SKILL.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..bcfc7531222febbd7f8587c7a38cc34216625b7a
+index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982ebef741207
 --- /dev/null
 +++ b/skills/watch-pr/SKILL.md
-@@ -0,0 +1,182 @@
+@@ -0,0 +1,187 @@
 +---
 +name: watch-pr
 +description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch runs (watch-run); inspect failed CI (pr-logs)."
@@ -6858,10 +6858,12 @@ index 0000000000000000000000000000000000000000..bcfc7531222febbd7f8587c7a38cc342
 +- `--interval SECONDS` is the time between ordinary polls. The default is 60 and the minimum is 30 (lower positive values are clamped to 30 without error to protect GitHub API rate limits).
 +- `--once` prints the verdict for the current state and exits. Pass multiple PR numbers or URLs to print one summary line per PR in input order. The exit code is the highest verdict code, or `0` when each PR is `READY` or `MERGED`. Background polling still accepts one PR only.
 +- `--once --json` prints one verdict object, or an array for multiple PRs. It includes the verdict and exit code, head commit, checks, expected checks, reviewers, threads, PR comments, and merge state when available.
-+- `--sha SHA`, full or short, evaluates nothing until GitHub reports that commit as the head. Pass `--sha $(git rev-parse HEAD)` right after `git push`: GitHub can answer the first read with the previous head, and without `--sha` the watcher would judge that older commit's checks and threads. The wait shares the watch's `--timeout` and `--interval`; `--once` reports it without waiting.
++- `--sha SHA`, full or short, evaluates nothing until GitHub reports that commit as the head. Pass `--sha $(git rev-parse HEAD)` right after `git push`: GitHub can answer the first read with the previous head, and without `--sha` the watcher would judge that older commit's checks and threads. If a later poll observes GitHub move from that initial pre-push head to a different commit `C` (`C !== sha`, such as an amended or newer push), the watcher logs the move and follows `C` instead of hanging until `--timeout`. The wait shares the watch's `--timeout` and `--interval`; `--once` reports `waiting for: the head to reach <sha>` without waiting whenever the current head does not match `--sha`.
 +- `--required-checks-only` treats non-required, non-reviewer checks as optional when `pending` (including `waiting`, `queued`, `in_progress`) or `cancelled`, so manual-approval or non-blocking jobs do not block readiness once required checks and reviewers are green. Explicit failures (`failure`, `timed_out`, `action_required`, etc.) still block with exit 4. Required status checks from branch protection/rulesets and configured reviewer checks are never ignored. Fail-closed: if branch protection and rulesets declare no required status checks for the base branch, the watcher reports `UNKNOWN` (exit 9).
 +- Without `background_command`, run the watcher with `bash` and a `--timeout` below the `bash` time limit.
 +- Start one job for each pull request.
++- **Sequencing rule:** never start `scripts/watch-pr.mjs` in the same parallel tool batch as `scripts/pr-threads.mjs` replies/resolutions or `gh pr comment` / review mutations. Always await the thread/comment mutation first, then start the watcher so its first poll cannot race ahead of the resolution and exit `3` on threads you were in the middle of resolving.
++- While a watch is waiting, it logs each distinct waiting line immediately and emits a periodic heartbeat every 300 seconds (`(N s elapsed)`) when the waiting text is unchanged, so `output.log` distinguishes an active wait from a stalled process.
 +
 +For `github.com` reads, the watchers resolve the configured GitHub CLI's token once via `<cli> auth token --hostname github.com` (with ambient `GH_TOKEN`/`GITHUB_TOKEN` stripped) and use keep-alive `node:https`. Plain `gh` handles REST reads through `gh api` so a wrapper can choose the account for the repository. To use direct HTTPS for REST, configure an account-specific CLI such as `gh-work` or `gh-personal`. For GraphQL, configure the CLI for the account that can read the repository. Custom `GH_HOST` enterprise hosts, wrappers where token lookup fails, and all `pr-threads.mjs` mutations stay on the configured GitHub CLI. On a read's first HTTP `401` (or CLI exit 4), the watcher re-resolves the same configured account token once (discarding cached ETag responses if the token changed) and retries once before failing with auth diagnostics; mutations are never replayed.
 +
@@ -6895,21 +6897,23 @@ index 0000000000000000000000000000000000000000..bcfc7531222febbd7f8587c7a38cc342
 +| 6 | `BLOCKED: ...` | Draft, closed, changes requested, behind the base branch, or GitHub requires an approving review. |
 +| 7 | `BLOCKED: GitHub query failed ...` | The watcher could not read GitHub. The block names the GitHub CLI it ran. |
 +| 8 | `BLOCKED: NAME did not sign off ...` | A required reviewer reported on this commit and did not pass. When a check-based reviewer fails or finishes skipped/neutral, its `reviewers:` line includes the check run link so you can inspect the Check Run summary even when no inline thread is open. |
-+| 9 | `UNKNOWN: ...` | The watcher cannot prove readiness. |
++| 9 | `UNKNOWN: ...` | The watcher cannot prove readiness — including when a silent text-based reviewer (such as Greptile) exceeds its per-head `timeoutSeconds` cap (default `600` s) after all non-timed-out checks and reviewers have settled. |
 +| 64 | none | Wrong arguments or an invalid configuration file. The message is on stderr. |
 +
 +- The notice of a succeeded job has no output. Exit 0 always means `READY` or `MERGED`. To see the commit, read the block with `{"action":"status","id":"JOB_ID"}`.
 +- `READY` is true only for the commit in the block. The watcher follows new pushes while it runs.
 +- `UNKNOWN` is not `READY`. Verify the named item yourself and report what you verified.
++- **Stalled text-based reviewer (e.g. Greptile) handling:** when the watcher exits `9` with `UNKNOWN: Greptile: no review on <sha> after 600 s ...` while CI and other required reviewers are green, check whether Greptile is running or stalled across recent repository PRs, try at most one retrigger (`@greptileai`) on that head commit if none was tried yet, and if Greptile still does not start (webhook or service outage), immediately ask the user whether to merge without Greptile instead of waiting silently.
 +- After you fix a blocker, start the watcher again.
 +- The watcher does not know the user's merge permission or hold. `READY` does not authorize a merge.
 +
 +## How the watcher decides
 +
 +- **Checks.** It reads the check runs, commit statuses and workflow runs of the head commit. It does not read the pull request's check list, which omits runs that `workflow_dispatch` started. A workflow run that is not finished, or did not succeed, counts as a check even while it has no job.
-+- **Optional checks.** With `--required-checks-only`, non-required checks settle without blocking when `pending` or `cancelled`, and appear in the verdict summary as `optional (ignored)`. Explicit failures (`failure`, `timed_out`, etc.) still block with exit 4. Required status checks declared by branch protection/rulesets and configured reviewer checks are never ignored. If GitHub declares no required status checks for the base branch, `--required-checks-only` fails closed with `UNKNOWN` (exit 9).
++- **Optional checks.** Named checks listed in `optionalChecks` in `watch-pr.json` (even on stacked branches without branch-protection rules) and non-required checks under `--required-checks-only` settle without blocking when `pending` or `cancelled`, and appear in the verdict summary as `optional (ignored)`. Explicit failures (`failure`, `timed_out`, etc.) still block with exit 4. Required status checks declared by branch protection/rulesets and configured reviewer checks (including `${check} (${baseRef})` stacked-PR names) are never ignored. If GitHub declares no required status checks for the base branch, `--required-checks-only` fails closed with `UNKNOWN` (exit 9).
 +- **Checks that have not started.** A commit with no failed and no pending check is not ready while an expected check is absent. Expected checks are the status checks that the base branch requires, and each workflow that every push to the pull request starts. A workflow with a path or branch filter and no run is unknown, unless another run of the same event exists on the commit. A commit with no checks and no expected check is unknown.
-+- **Reviewers.** Only rules from the configuration count. A sign-off counts only on the head commit. Without a rule, the block says `reviewers: no rule for OWNER/REPO`.
++- **Reviewers.** Only rules from the configuration count. A sign-off counts only on the head commit. Check-based reviewer rules (`{"name", "check"}`) match both `check` and `${check} (<baseRef>)` so stacked PRs targeting non-default base branches (for example `TARS review (feature-branch)`) match automatically while preserving fail-closed handling if any matching run failed, is pending, or was skipped. Text-based reviewer rules (`{"name", "author", "verdict", "pass", "commit", "timeoutSeconds"?}`) have no GitHub Check Run to signal progress or outages, so the watcher tracks when this invocation first observed each head commit (`headFirstSeenAt`, reset automatically when the head SHA advances) and caps silent waiting at `timeoutSeconds` (default `600` seconds). It never aborts early at `timeoutSeconds` while required CI checks or non-timed-out reviewers are still pending, and `--once` (`elapsedOnHead === 0`) still reports `pending` (`exit 5`); once all non-timed-out checks and reviewers settle and the text reviewer has exceeded `timeoutSeconds` on that head, the reviewer transitions from `pending` to `unknown` (`exit 9`, `UNKNOWN: <name>: no review on <shortSha> after <elapsed> s (timeout <cap> s; <state>)`) on that poll with 0 s extra delay. Without a rule, the block says `reviewers: no rule for OWNER/REPO`.
++- **Merge queue.** When a pull request is queued in GitHub's merge queue (`mergeQueueEntry`), the watcher stays active (`waiting on <sha>: merge queue (#<pos>, <state> on <queueSha>)`) until the pull request merges (`MERGED`, exit `0`), the queue commit becomes `UNMERGEABLE` (exit `4`, listing failed checks on the queue commit), or GitHub ejects that commit from the merge queue before merging (exit `4` if queue-commit checks failed, else exit `6`).
 +- **Threads, PR comments, and merge state.** Every unresolved inline review thread blocks, and so does any **resolved** inline thread whose newest reply is from a non-author human reviewer or from a bot carrying a structured severity tag (such as `blocks · high` or a Greptile `P0`–`P3` badge), marked `[resolved, new reply]` with the latest reply's author, commit/timestamp context, severity, and snippet instead of the stale root comment. Polite bot confirmations without a severity tag do not re-surface resolved threads, and a later PR-author reply on that thread makes the newest comment the PR author's and clears the re-surfaced status automatically. The GraphQL query fetches both the root comment and the newest 20 replies (`rootComment` + `comments(last: 20)`) so long threads (>20 comments) preserve root metadata and always inspect the latest reply. The watcher also reads PR conversation comments in the same GraphQL query (paginating automatically when a PR has >100 comments) and blocks on unaddressed attributed review flags (such as Grok Bot `— Attributed to ...` / leading `Review flag` comments, even when posted under the PR author's login) until minimized as resolved (e.g. `pr-threads.mjs --resolve IC_...`), plus human reviewer comments from someone other than the PR author and bot comments carrying a structured severity tag until minimized or explicitly referenced (linked via `#issuecomment-<id>` / URL or quoted with `> ...`) by a later non-flag PR-author reply. Comments already consumed by a configured text reviewer rule (such as Greptile verdicts), automated bot linkback/summary comments (`<!-- linear-linkback -->`, `<!-- tars-review`, `<!-- pi-tars`), and informational deploy bots (GraphQL `Bot` accounts without a severity tag) do not block. Each thread includes its short commit SHA (`head` vs `older`), author, `path:line`, parsed severity tag (`blocks`, `fix-if-cheap`, `next-action`, `critical`, `high`, `medium`, `low`, `nit`, `p0`–`p3`) when present, and concise snippet. Conflicts, a draft, requested changes and a head behind its base block.
 +
 +## Manage review threads and PR comments (`pr-threads.mjs`)
@@ -7004,9 +7008,10 @@ index 0000000000000000000000000000000000000000..bcfc7531222febbd7f8587c7a38cc342
 +Each key is `*` for every repository, an owner, or `OWNER/REPO`. Each value can contain:
 +
 +- `gh`: the GitHub CLI executable for these repositories. The most specific key wins. `WATCH_PR_GH` overrides it for one run.
++- `optionalChecks`: non-required check names (exact job name or `"Workflow / Job"`) treated as optional when `pending` or `cancelled`. The lists of `*`, the owner, and the repository all apply. Required checks and reviewer checks are never ignored, and explicit check failures still block with exit `4`.
 +- `reviewers`: reviewers that must sign off. The rules of `*`, the owner and the repository all apply.
-+  - `{"name", "check"}`: a check with this name must pass on the head commit.
-+  - `{"name", "author", "verdict", "pass", "commit"}`: the newest comment or review by `author` that matches the `verdict` pattern must capture the text `pass`. The `commit` pattern must capture the head commit from the same text. A review that does not match `commit` counts for the commit that GitHub recorded for it. Each pattern is a JavaScript regular expression with one capture group.
++  - `{"name", "check"}`: a check with this name (or `${check} (<baseRef>)` on stacked PRs) must pass on the head commit.
++  - `{"name", "author", "verdict", "pass", "commit", "timeoutSeconds"?}`: the newest comment or review by `author` that matches the `verdict` pattern must capture the text `pass`. The `commit` pattern must capture the head commit from the same text. A review that does not match `commit` counts for the commit that GitHub recorded for it. Each pattern is a JavaScript regular expression with one capture group. `timeoutSeconds` (optional positive integer, default `600`) sets the maximum per-head wait before a silent text reviewer transitions from `pending` to `unknown` (exit `9`) once all other checks and reviewers have settled.
 +- `mergeWithoutApproval`: `true` when the user may merge although GitHub requires an approving review. The default is `false`, and that state then blocks with exit 6.
 +
 +The watcher rejects a file with an unknown key. `watch-pr.mjs`, `pr-threads.mjs`, `pr-logs.mjs`, and `watch-run.mjs` strip ambient `GH_TOKEN` and `GITHUB_TOKEN` before running the configured GitHub CLI so account-routing wrappers always use their selected account.
@@ -7016,10 +7021,10 @@ index 0000000000000000000000000000000000000000..bcfc7531222febbd7f8587c7a38cc342
 +For stacked PRs, start one `scripts/watch-pr.mjs` background job per PR so every PR in the stack uses the same `watch-pr.json` routing, required reviewers, checks, inline threads, and PR conversation comment checks. `gh pr checks --watch` and `gh run watch` remain useful only when the question is "did these checks finish" without repository routing, reviewer gates, comment tracking, rate-limit backoff, or manual deployment gates.
 diff --git a/skills/watch-pr/config.example.json b/skills/watch-pr/config.example.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..c8760d677a95d1b6bf40fd16ba391eb82ecae7f4
+index 0000000000000000000000000000000000000000..fc1d76ee388bf377457381e092dfc1a7366d06e2
 --- /dev/null
 +++ b/skills/watch-pr/config.example.json
-@@ -0,0 +1,19 @@
+@@ -0,0 +1,21 @@
 +{
 +  "*": { "gh": "gh" },
 +  "my-user": {
@@ -7027,13 +7032,15 @@ index 0000000000000000000000000000000000000000..c8760d677a95d1b6bf40fd16ba391eb8
 +  },
 +  "my-company": {
 +    "gh": "gh-work",
++    "optionalChecks": ["Optional Preview Deploy"],
 +    "reviewers": [
 +      {
 +        "name": "Greptile",
 +        "author": "greptile-apps[bot]",
 +        "verdict": "Confidence Score: (\\d+/\\d+)",
 +        "pass": "5/5",
-+        "commit": "/commit/([0-9a-f]{40})"
++        "commit": "/commit/([0-9a-f]{40})",
++        "timeoutSeconds": 600
 +      }
 +    ]
 +  },
@@ -8009,10 +8016,10 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +}
 diff --git a/skills/watch-pr/scripts/github.mjs b/skills/watch-pr/scripts/github.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ad880c07b9a4f721c255c8f394b43c7959238e64
+index 0000000000000000000000000000000000000000..26fd752a2051a0d390da7ab84af2f4265f8a0938
 --- /dev/null
 +++ b/skills/watch-pr/scripts/github.mjs
-@@ -0,0 +1,259 @@
+@@ -0,0 +1,271 @@
 +// Read-only GitHub queries for the watcher, built on the shared gh-client.
 +// Every REST read names the commit it is about, so one poll never mixes two heads.
 +
@@ -8027,6 +8034,7 @@ index 0000000000000000000000000000000000000000..ad880c07b9a4f721c255c8f394b43c79
 +    url state isDraft mergedAt mergeable mergeStateStatus reviewDecision headRefOid baseRefName
 +    author{__typename login}
 +    mergeCommit{oid}
++    mergeQueueEntry{id state position estimatedTimeToMerge headCommit{oid statusCheckRollup{state}}}
 +    comments(last:100){
 +      pageInfo{hasPreviousPage}
 +      nodes{
@@ -8119,12 +8127,23 @@ index 0000000000000000000000000000000000000000..ad880c07b9a4f721c255c8f394b43c79
 +        rawIssueComments = commentPages.flatMap((page) => pullRequestNode(page, pr).comments?.nodes ?? []);
 +      }
 +      const issueComments = rawIssueComments.map((comment) => normalizeIssueComment(comment, head));
++      const mergeQueue = last.mergeQueueEntry
++        ? {
++            id: last.mergeQueueEntry.id ?? null,
++            state: last.mergeQueueEntry.state ?? null,
++            position: last.mergeQueueEntry.position ?? null,
++            estimatedTimeToMerge: last.mergeQueueEntry.estimatedTimeToMerge ?? null,
++            headCommit: last.mergeQueueEntry.headCommit?.oid ?? null,
++            rollupState: last.mergeQueueEntry.headCommit?.statusCheckRollup?.state ?? null,
++          }
++        : null;
 +      return {
 +        url: last.url,
 +        state: last.state,
 +        isDraft: last.isDraft,
 +        mergedAt: last.mergedAt,
 +        mergeCommit: last.mergeCommit?.oid ?? null,
++        mergeQueue,
 +        mergeable: last.mergeable,
 +        mergeState: last.mergeStateStatus,
 +        reviewDecision: last.reviewDecision || null,
@@ -9017,10 +9036,10 @@ index 0000000000000000000000000000000000000000..2e541ce7c334db6136540f91ca2e4de4
 +}
 diff --git a/skills/watch-pr/scripts/repo-config.mjs b/skills/watch-pr/scripts/repo-config.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..16f8199712624824b759024b59b6163b4a7c62a4
+index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4a282cebf
 --- /dev/null
 +++ b/skills/watch-pr/scripts/repo-config.mjs
-@@ -0,0 +1,173 @@
+@@ -0,0 +1,203 @@
 +// Shared repository configuration and GitHub CLI routing for watch-pr tools
 +// (`watch-pr.mjs`, `pr-threads.mjs`, and future `watch-run.mjs`).
 +
@@ -9031,7 +9050,12 @@ index 0000000000000000000000000000000000000000..16f8199712624824b759024b59b6163b
 +
 +export class ConfigError extends Error {}
 +
-+const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval"]);
++/** Default per-head stall timeout (10 minutes) for silent text-based reviewer rules. */
++export const DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS = 600;
++
++const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval", "optionalChecks"]);
++const TEXT_REVIEWER_REQUIRED_KEYS = ["author", "commit", "name", "pass", "verdict"];
++const TEXT_REVIEWER_ALLOWED_KEYS = new Set([...TEXT_REVIEWER_REQUIRED_KEYS, "timeoutSeconds"]);
 +
 +/** `WATCH_PR_CONFIG`, or `watch-pr.json` in the Pi agent directory. */
 +export function configPath(env = process.env) {
@@ -9059,22 +9083,40 @@ index 0000000000000000000000000000000000000000..16f8199712624824b759024b59b6163b
 +
 +function reviewer(path, where, value) {
 +  if (typeof value !== "object" || value === null || Array.isArray(value)) fail(path, `${where} must be an object`);
-+  const keys = Object.keys(value).sort().join(",");
++  const rawKeys = Object.keys(value);
++  const keys = [...rawKeys].sort().join(",");
 +  const text = (key) => {
 +    if (typeof value[key] !== "string" || !value[key]) fail(path, `${where}.${key} must be a non-empty string`);
 +    return value[key];
 +  };
 +  if (keys === "check,name") return { name: text("name"), check: text("check") };
-+  if (keys === "author,commit,name,pass,verdict") {
++  if ("check" in value && "timeoutSeconds" in value) {
++    fail(path, `${where}.timeoutSeconds is only supported on text-based reviewer rules`);
++  }
++  if (
++    rawKeys.every((key) => TEXT_REVIEWER_ALLOWED_KEYS.has(key)) &&
++    TEXT_REVIEWER_REQUIRED_KEYS.every((key) => key in value)
++  ) {
++    let timeoutSeconds = DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS;
++    if ("timeoutSeconds" in value) {
++      if (typeof value.timeoutSeconds !== "number" || !Number.isInteger(value.timeoutSeconds) || value.timeoutSeconds <= 0) {
++        fail(path, `${where}.timeoutSeconds must be a positive integer`);
++      }
++      timeoutSeconds = value.timeoutSeconds;
++    }
 +    return {
 +      name: text("name"),
 +      author: text("author"),
 +      verdict: pattern(path, `${where}.verdict`, text("verdict")),
 +      pass: text("pass"),
 +      commit: pattern(path, `${where}.commit`, text("commit")),
++      timeoutSeconds,
 +    };
 +  }
-+  return fail(path, `${where} must have the keys name and check, or name, author, verdict, pass and commit`);
++  return fail(
++    path,
++    `${where} must have the keys name and check, or name, author, verdict, pass and commit (with optional timeoutSeconds)`,
++  );
 +}
 +
 +/**
@@ -9111,9 +9153,15 @@ index 0000000000000000000000000000000000000000..16f8199712624824b759024b59b6163b
 +    if ("mergeWithoutApproval" in value && typeof value.mergeWithoutApproval !== "boolean") {
 +      fail(path, `"${scope}".mergeWithoutApproval must be true or false`);
 +    }
++    if ("optionalChecks" in value) {
++      if (!Array.isArray(value.optionalChecks) || value.optionalChecks.some((item) => typeof item !== "string" || !item)) {
++        fail(path, `"${scope}".optionalChecks must be a list of non-empty strings`);
++      }
++    }
 +    scopes.set(scope.toLowerCase(), {
 +      gh: value.gh,
 +      mergeWithoutApproval: value.mergeWithoutApproval,
++      optionalChecks: value.optionalChecks ?? [],
 +      reviewers: (value.reviewers ?? []).map((rule, index) => reviewer(path, `"${scope}".reviewers[${index}]`, rule)),
 +    });
 +  }
@@ -9130,6 +9178,7 @@ index 0000000000000000000000000000000000000000..16f8199712624824b759024b59b6163b
 +  return {
 +    gh: matching.map((scope) => scope.gh).filter(Boolean).at(-1) ?? null,
 +    mergeWithoutApproval: matching.map((scope) => scope.mergeWithoutApproval).filter((value) => value !== undefined).at(-1) ?? false,
++    optionalChecks: [...new Set(matching.flatMap((scope) => scope.optionalChecks ?? []))],
 +    reviewers: matching.flatMap((scope) => scope.reviewers),
 +  };
 +}
@@ -9954,15 +10003,16 @@ index 0000000000000000000000000000000000000000..7ee236a8170f556b38b8f46425174fa4
 +}
 diff --git a/skills/watch-pr/scripts/verdict.mjs b/skills/watch-pr/scripts/verdict.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab7217461b
+index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f21dc7b81
 --- /dev/null
 +++ b/skills/watch-pr/scripts/verdict.mjs
-@@ -0,0 +1,456 @@
+@@ -0,0 +1,537 @@
 +// Turns one observation of a pull request into the merge-readiness verdict:
 +// what the watcher decides, and the short block it prints last.
 +
 +import { basename } from "node:path";
 +import { login } from "./gh-client.mjs";
++import { DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS } from "./repo-config.mjs";
 +import { actionableThreads, formatVerdictComment, formatVerdictThread, unaddressedIssueComments } from "./threads.mjs";
 +import { classifyWorkflow } from "./triggers.mjs";
 +
@@ -10002,13 +10052,24 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +  return false;
 +}
 +
++function expandReviewerCheckNames(reviewerChecks, baseRef) {
++  if (!baseRef) return reviewerChecks;
++  return reviewerChecks.flatMap((name) => [name, `${name} (${baseRef})`]);
++}
++
++/** Matches a check-based reviewer rule against exact `ruleCheck` or `${ruleCheck} (${baseRef})`. */
++export function matchesReviewerCheckName(check, ruleCheck, baseRef = null) {
++  const names = new Set(expandReviewerCheckNames([ruleCheck], baseRef));
++  return matchesCheckName(check, names);
++}
++
 +/**
 + * Partitions checks into active buckets and `ignored` (non-required checks that
-+ * are `pending` or `cancelled` when `--required-checks-only` is active).
++ * are `pending` or `cancelled` when `--required-checks-only` or `optionalChecks` applies).
 + *
 + * Fail-closed rules:
 + * - Required status checks from branch protection/rulesets and configured
-+ *   reviewer checks are NEVER ignored.
++ *   reviewer checks (including `${check} (${baseRef})` stacked-PR names) are NEVER ignored.
 + * - A non-required check that explicitly fails (`failure`, `timed_out`,
 + *   `action_required`, etc.) STILL counts as `failed`.
 + * - `--required-checks-only` only classifies non-required checks as optional
@@ -10017,14 +10078,17 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +export function partitionChecks(checks, {
 +  required = [],
 +  reviewerChecks = [],
++  optionalChecks = [],
++  baseRef = null,
 +  requiredChecksOnly = false,
 +} = {}) {
-+  const protectedSet = new Set([...required, ...reviewerChecks]);
-+  const allowOptional = requiredChecksOnly && required.length > 0;
++  const protectedSet = new Set([...required, ...expandReviewerCheckNames(reviewerChecks, baseRef)]);
++  const optionalSet = new Set(optionalChecks);
++  const allowAllNonRequired = requiredChecksOnly && required.length > 0;
 +  const buckets = { passed: [], failed: [], pending: [], skipped: [], ignored: [] };
 +  for (const check of checks) {
 +    const isProtected = matchesCheckName(check, protectedSet);
-+    const isOptional = allowOptional && !isProtected;
++    const isOptional = !isProtected && (allowAllNonRequired || matchesCheckName(check, optionalSet));
 +    const isIgnorableState = check.state === "pending" || (check.state === "failed" && check.detail === "cancelled");
 +    if (isOptional && isIgnorableState) {
 +      buckets.ignored.push(check);
@@ -10085,10 +10149,10 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 + *
 + * @returns {{ name: string, state: "passed" | "pending" | "rejected" | "unknown", text: string, link?: string | null }[]}
 + */
-+export function reviewerStates(rules, { head, checks, texts }) {
++export function reviewerStates(rules, { head, baseRef = null, checks, texts, elapsedOnHead = 0, isDraft = false }) {
 +  return rules.map((rule) => {
 +    if (rule.check !== undefined) {
-+      const matching = checks.filter((check) => check.name === rule.check);
++      const matching = checks.filter((check) => matchesReviewerCheckName(check, rule.check, baseRef));
 +      const on = `on ${short(head)}`;
 +      if (matching.length === 0) return { name: rule.name, state: "pending", text: `not started ${on}` };
 +      const failed = matching.find((check) => check.state === "failed");
@@ -10098,6 +10162,21 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +      if (skipped) return { name: rule.name, state: "rejected", text: `${skipped.detail} ${on}, not a sign-off`, link: skipped.link || null };
 +      return { name: rule.name, state: "passed", text: `passed ${on}` };
 +    }
++    const timeoutSeconds = rule.timeoutSeconds ?? DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS;
++    const pendingOrTimedOut = (pendingReason) => {
++      if (!isDraft && elapsedOnHead >= timeoutSeconds) {
++        const waited = Math.floor(elapsedOnHead);
++        return {
++          name: rule.name,
++          state: "unknown",
++          text: `no review on ${short(head)} after ${waited} s (timeout ${timeoutSeconds} s; ${pendingReason})`,
++          timedOut: true,
++          elapsedSeconds: waited,
++          timeoutSeconds,
++        };
++      }
++      return { name: rule.name, state: "pending", text: pendingReason, timeoutSeconds };
++    };
 +    for (const text of texts) {
 +      if (text.author !== login(rule.author)) continue;
 +      const verdict = rule.verdict.exec(text.body)?.[1];
@@ -10105,13 +10184,13 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +      const commit = rule.commit.exec(text.body)?.[1] ?? text.commit;
 +      if (!commit) return { name: rule.name, state: "unknown", text: `${verdict}, but its text does not name a commit` };
 +      if (commit.length < 7 || !head.startsWith(commit)) {
-+        return { name: rule.name, state: "pending", text: `${verdict} on ${short(commit)}, not on this commit` };
++        return pendingOrTimedOut(`${verdict} on ${short(commit)}, not on this commit`);
 +      }
 +      return verdict === rule.pass
 +        ? { name: rule.name, state: "passed", text: `${verdict} on ${short(head)}` }
 +        : { name: rule.name, state: "rejected", text: `${verdict} on ${short(head)} (needs ${rule.pass})`, link: text.link || null };
 +    }
-+    return { name: rule.name, state: "pending", text: "no review found" };
++    return pendingOrTimedOut("no review found");
 +  });
 +}
 +
@@ -10137,10 +10216,13 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +export function assess({
 +  facts,
 +  checks,
++  queueChecks = [],
++  ejectedMergeQueue = null,
 +  expected,
 +  reviewers,
 +  mergeWithoutApproval,
 +  reviewerChecks = [],
++  optionalChecks = [],
 +  textReviewerRules = [],
 +  requiredChecksOnly = false,
 +}, { firstLook }) {
@@ -10148,6 +10230,16 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +  if (facts.state === "CLOSED") return blocked(EXIT.mergeGate, "pull request is closed without a merge");
 +  if (facts.mergeable === "CONFLICTING" || facts.mergeState === "DIRTY") {
 +    return blocked(EXIT.conflicts, `merge conflicts with ${facts.baseRef}`);
++  }
++  const failedQueueChecks = queueChecks.filter((check) => check.state === "failed" && check.detail !== "cancelled");
++  if (facts.mergeQueue?.state === "UNMERGEABLE") {
++    const qSha = facts.mergeQueue.headCommit ? ` ${short(facts.mergeQueue.headCommit)}` : "";
++    return blocked(
++      EXIT.failingChecks,
++      failedQueueChecks.length
++        ? `merge queue commit${qSha} failed ${plural(failedQueueChecks.length, "check")} (UNMERGEABLE)`
++        : `merge queue commit${qSha} is UNMERGEABLE`,
++    );
 +  }
 +  const threadState = actionableThreads(
 +    facts.allThreads ?? [...(facts.threads ?? []), ...(facts.resurfacedThreads ?? [])],
@@ -10182,10 +10274,22 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +  const buckets = partitionChecks(checks, {
 +    required: expected.required,
 +    reviewerChecks,
++    optionalChecks,
++    baseRef: facts.baseRef,
 +    requiredChecksOnly,
 +  });
 +
 +  if (buckets.failed.length) return blocked(EXIT.failingChecks, `${plural(buckets.failed.length, "check")} failed`);
++  if (ejectedMergeQueue) {
++    const qSha = ejectedMergeQueue.headCommit ? ` ${short(ejectedMergeQueue.headCommit)}` : "";
++    if (failedQueueChecks.length) {
++      return blocked(
++        EXIT.failingChecks,
++        `ejected from merge queue: ${plural(failedQueueChecks.length, "check")} failed on queue commit${qSha}`,
++      );
++    }
++    return blocked(EXIT.mergeGate, `ejected from merge queue before merging${qSha ? ` (queue commit${qSha})` : ""}`);
++  }
 +  if (facts.reviewDecision === "CHANGES_REQUESTED") return blocked(EXIT.mergeGate, "a reviewer requested changes");
 +  const rejected = reviewers.find((reviewer) => reviewer.state === "rejected");
 +  if (rejected) return blocked(EXIT.reviewerRejected, `${rejected.name} did not sign off: ${rejected.text}`);
@@ -10212,6 +10316,11 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +  if (facts.mergeable === "UNKNOWN" || facts.mergeState === "UNKNOWN") waiting.push("GitHub is still computing mergeability");
 +  if (!facts.isDraft) {
 +    for (const reviewer of reviewers) if (reviewer.state === "pending") waiting.push(`${reviewer.name}: ${reviewer.text}`);
++  }
++  if (facts.mergeQueue) {
++    const pos = facts.mergeQueue.position != null ? `#${facts.mergeQueue.position}, ` : "";
++    const qSha = facts.mergeQueue.headCommit ? ` on ${short(facts.mergeQueue.headCommit)}` : "";
++    waiting.push(`merge queue (${pos}${facts.mergeQueue.state ?? "queued"}${qSha})`);
 +  }
 +  if (waiting.length) return { kind: "waiting", waiting };
 +  if (firstLook && absent.length) return { kind: "waiting", waiting: ["checks may not have registered yet"] };
@@ -10267,6 +10376,11 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +  const parts = [facts.mergeable, `GitHub merge state ${facts.mergeState}`];
 +  parts.push(`review decision ${facts.reviewDecision ?? "none"}${
 +    facts.reviewDecision === "REVIEW_REQUIRED" && mergeWithoutApproval ? " (configuration allows a merge without approval)" : ""}`);
++  if (facts.mergeQueue) {
++    const pos = facts.mergeQueue.position != null ? ` #${facts.mergeQueue.position}` : "";
++    const qSha = facts.mergeQueue.headCommit ? ` (${short(facts.mergeQueue.headCommit)})` : "";
++    parts.push(`merge queue${pos} ${facts.mergeQueue.state ?? "queued"}${qSha}`);
++  }
 +  if (facts.isDraft) parts.push("draft");
 +  return `merge: ${parts.join("; ")}`;
 +}
@@ -10318,20 +10432,35 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +  facts,
 +  startHead,
 +  checks,
++  queueChecks = [],
 +  expected,
 +  reviewers,
 +  mergeWithoutApproval,
 +  reviewerChecks = [],
++  optionalChecks = [],
 +  textReviewerRules = [],
 +  requiredChecksOnly = false,
 +}, outcome) {
 +  const identity = { ...outcome, verdict: headline(outcome), pr: facts.url, head: facts.head, state: facts.state };
 +  if (facts.state === "MERGED") return { ...identity, mergedAt: facts.mergedAt, mergeCommit: facts.mergeCommit };
 +  if (facts.state !== "OPEN" || !startHead) return identity;
++  const branchBuckets = partitionChecks(checks, {
++    required: expected.required,
++    reviewerChecks,
++    optionalChecks,
++    baseRef: facts.baseRef,
++    requiredChecksOnly,
++  });
++  const failedQueueChecks = queueChecks
++    .filter((check) => check.state === "failed" && check.detail !== "cancelled")
++    .map((check) => ({ ...check, name: `[merge queue] ${check.name}` }));
++  const mergedBuckets = failedQueueChecks.length
++    ? { ...branchBuckets, failed: [...branchBuckets.failed, ...failedQueueChecks] }
++    : branchBuckets;
 +  return {
 +    ...identity,
 +    startHead,
-+    checks: partitionChecks(checks, { required: expected.required, reviewerChecks, requiredChecksOnly }),
++    checks: mergedBuckets,
 +    expected,
 +    requiredChecksOnly,
 +    reviewers,
@@ -10346,6 +10475,7 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +    merge: {
 +      mergeable: facts.mergeable, mergeState: facts.mergeState, reviewDecision: facts.reviewDecision,
 +      isDraft: facts.isDraft, baseRef: facts.baseRef, mergeWithoutApproval,
++      ...(facts.mergeQueue ? { mergeQueue: facts.mergeQueue } : {}),
 +    },
 +  };
 +}
@@ -10416,10 +10546,10 @@ index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab
 +}
 diff --git a/skills/watch-pr/scripts/watch-pr.mjs b/skills/watch-pr/scripts/watch-pr.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..14042cfb4838d5ca35b84930e01a1bcdb7c8854b
+index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c183aa8be
 --- /dev/null
 +++ b/skills/watch-pr/scripts/watch-pr.mjs
-@@ -0,0 +1,275 @@
+@@ -0,0 +1,350 @@
 +#!/usr/bin/env node
 +// Waits until one pull request is ready to merge or blocked, then prints a
 +// short verdict as the last output. See ../SKILL.md for the verdict and exit codes.
@@ -10558,20 +10688,29 @@ index 0000000000000000000000000000000000000000..14042cfb4838d5ca35b84930e01a1bcd
 +  const client = createGhClient(executable, { env });
 +  const github = createGitHub(client);
 +  const reviewerChecks = settings.reviewers.map((rule) => rule.check).filter(Boolean);
++  const optionalChecks = settings.optionalChecks ?? [];
 +  const textReviewerRules = settings.reviewers.filter((rule) => rule.check === undefined);
 +  const needsTexts = textReviewerRules.length > 0;
 +  const empty = { workflows: [], required: [], missingWorkflows: [], missingRequired: [], undetermined: [], unreadable: [] };
 +  const workflowFiles = new Map();
 +  const requiredChecks = new Map();
++  const headFirstSeenAt = new Map();
 +  const cached = (cache, key, read) => {
 +    if (!cache.has(key)) cache.set(key, read().catch((error) => { cache.delete(key); throw error; }));
 +    return cache.get(key);
 +  };
 +  let startHead = null;
++  let initialObservedHead = null;
++  let supersededShaMove = null;
++  let activeMergeQueue = null;
 +  // With --sha, GitHub can still report the head before the push for a few
 +  // seconds; nothing is judged until the requested commit is the head.
 +  let headReached = sha === undefined;
 +  const shortSha = sha === undefined ? "" : sha.slice(0, 7);
++  const started = performance.now() / 1000;
++  const elapsed = () => performance.now() / 1000 - started;
++  const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
++  const timedOut = () => remaining() === 0;
 +
 +  async function observe() {
 +    const facts = await github.pullRequest(pr);
@@ -10581,37 +10720,79 @@ index 0000000000000000000000000000000000000000..14042cfb4838d5ca35b84930e01a1bcd
 +      configPath: settingsPath,
 +      mergeWithoutApproval: settings.mergeWithoutApproval,
 +      reviewerChecks,
++      optionalChecks,
 +      textReviewerRules,
 +      requiredChecksOnly,
 +      facts,
 +      checks: [],
++      queueChecks: [],
++      ejectedMergeQueue: null,
 +      expected: empty,
 +      reviewers: [],
 +    };
 +    if (facts.state !== "OPEN") return view;
 +    if (!headReached) {
-+      if (facts.head.startsWith(sha)) headReached = true;
-+      else return { ...view, waitingForHead: true };
++      if (facts.head.startsWith(sha)) {
++        headReached = true;
++      } else if (initialObservedHead === null || facts.head === initialObservedHead) {
++        initialObservedHead ??= facts.head;
++        return { ...view, waitingForHead: true };
++      } else {
++        headReached = true;
++        supersededShaMove = { from: initialObservedHead, to: facts.head };
++        startHead ??= initialObservedHead;
++      }
 +    }
 +    view.startHead = startHead ??= facts.head;
-+    const [{ checks, runs }, files, required, texts] = await readTogether([
++    const nowElapsed = elapsed();
++    if (!headFirstSeenAt.has(facts.head)) headFirstSeenAt.set(facts.head, nowElapsed);
++    const elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
++
++    let ejectedMergeQueue = null;
++    if (facts.mergeQueue) {
++      activeMergeQueue = { ...facts.mergeQueue, prHead: facts.head };
++    } else if (activeMergeQueue && activeMergeQueue.prHead === facts.head) {
++      ejectedMergeQueue = activeMergeQueue;
++    } else if (activeMergeQueue && activeMergeQueue.prHead !== facts.head) {
++      activeMergeQueue = null;
++    }
++    view.ejectedMergeQueue = ejectedMergeQueue;
++
++    const queueHeadToInspect =
++      facts.mergeQueue?.state === "UNMERGEABLE"
++        ? facts.mergeQueue.headCommit
++        : ejectedMergeQueue?.headCommit ?? null;
++    const [{ checks, runs }, files, required, texts, queueCheckResult] = await readTogether([
 +      github.commitChecks(pr, facts.head),
 +      cached(workflowFiles, facts.head, () => github.workflowFiles(pr, facts.head)),
 +      cached(requiredChecks, facts.baseRef, () => github.requiredChecks(pr, facts.baseRef)),
 +      needsTexts ? github.reviewTexts(pr) : [],
++      queueHeadToInspect && queueHeadToInspect !== facts.head
++        ? github.commitChecks(pr, queueHeadToInspect).catch((error) => {
++            if (error instanceof QueryError && (error.status === 404 || error.status === 422)) {
++              return { checks: [] };
++            }
++            throw error;
++          })
++        : Promise.resolve({ checks: [] }),
 +    ]);
 +    view.checks = checks;
++    view.queueChecks = queueCheckResult.checks;
 +    view.expected = expectedChecks({ files, baseRef: facts.baseRef, runs, required, checks });
-+    view.reviewers = reviewerStates(settings.reviewers, { head: facts.head, checks, texts });
++    view.reviewers = reviewerStates(settings.reviewers, {
++      head: facts.head,
++      baseRef: facts.baseRef,
++      checks,
++      texts,
++      elapsedOnHead,
++      isDraft: facts.isDraft,
++    });
 +    return view;
 +  }
 +
-+  const started = performance.now() / 1000;
-+  const elapsed = () => performance.now() / 1000 - started;
-+  const remaining = () => timeout > 0 ? Math.max(0, timeout - elapsed()) : Infinity;
-+  const timedOut = () => remaining() === 0;
-+  const sleep = () => waitUntilElapsed(elapsed() + interval, { elapsed, remaining });
++  const sleep = (deadline = elapsed() + interval) => waitUntilElapsed(deadline, { elapsed, remaining });
 +  const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
++  const HEARTBEAT_SECONDS = 300;
 +  function queryBlocked(exitCode, reason) {
 +    const outcome = { kind: "blocked", exitCode, reason };
 +    const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
@@ -10624,12 +10805,30 @@ index 0000000000000000000000000000000000000000..14042cfb4838d5ca35b84930e01a1bcd
 +  const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
 +  const seen = new Set();
 +  let progress = null;
++  let lastProgressAt = 0;
++  function logProgress(line) {
++    const now = elapsed();
++    if (line !== progress) {
++      log(line);
++      progress = line;
++      lastProgressAt = now;
++    } else if (now - lastProgressAt >= HEARTBEAT_SECONDS) {
++      log(`${line} (${Math.floor(now)} s elapsed)`);
++      lastProgressAt = now;
++    }
++  }
 +  try {
 +    for (;;) {
 +      let view;
 +      let outcome;
 +      try {
 +        view = await observe();
++        if (supersededShaMove) {
++          const { from, to } = supersededShaMove;
++          supersededShaMove = null;
++          log(`head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)} while waiting for ${shortSha}; following ${to.slice(0, 7)}`);
++          progress = null;
++        }
 +        if (view.waitingForHead) {
 +          if (once || timedOut()) {
 +            const outcome = stillWaiting([`the head to reach ${shortSha}`], once ? "not ready" : `timed out after ${timeout} s`);
@@ -10637,8 +10836,7 @@ index 0000000000000000000000000000000000000000..14042cfb4838d5ca35b84930e01a1bcd
 +            return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
 +          }
 +          const line = `waiting for the head to reach ${shortSha}: now ${view.facts.head.slice(0, 7)}`;
-+          if (line !== progress) log(line);
-+          progress = line;
++          logProgress(line);
 +          backoff.reset();
 +          await sleep();
 +          continue;
@@ -10679,9 +10877,16 @@ index 0000000000000000000000000000000000000000..14042cfb4838d5ca35b84930e01a1bcd
 +        return { fields, text: render(fields, view) };
 +      }
 +      const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
-+      if (line !== progress) log(line);
-+      progress = line;
-+      await sleep();
++      logProgress(line);
++      let wake = elapsed() + interval;
++      const pendingTextDeadlines = view.reviewers
++        .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
++        .map((reviewer) => (headFirstSeenAt.get(view.facts.head) ?? elapsed()) + reviewer.timeoutSeconds);
++      if (pendingTextDeadlines.length && outcome.waiting.length === pendingTextDeadlines.length) {
++        const capWake = Math.max(...pendingTextDeadlines);
++        if (capWake > elapsed()) wake = Math.min(wake, capWake);
++      }
++      await sleep(wake);
 +    }
 +  } finally {
 +    client.close();
