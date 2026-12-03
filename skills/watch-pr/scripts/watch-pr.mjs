@@ -22,9 +22,10 @@ import {
   resolveGitHubCli,
   settingsFor,
 } from "./repo-config.mjs";
-import { EXIT, assess, expectedChecks, render, reviewerStates, stillWaiting } from "./verdict.mjs";
+import { EXIT, assess, expectedChecks, render, reviewerStates, stillWaiting, verdictFields } from "./verdict.mjs";
 
 const USAGE = `Usage: watch-pr.mjs <number|url> [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA] [--required-checks-only] [--once]
+       watch-pr.mjs --once [--json] <number|url> [<number|url> ...]
 
 Waits until the pull request is ready to merge or blocked. The last output is the verdict.
 
@@ -35,7 +36,8 @@ Waits until the pull request is ready to merge or blocked. The last output is th
   --sha                   evaluate only once the pull request head is this commit, full or short
   --required-checks-only  treat non-required checks as optional when pending or cancelled
                           (requires branch protection or rulesets to declare required checks)
-  --once                  print the verdict for the current state and exit
+  --once                  print the current verdict and exit; multiple PRs print one line each
+  --json                  with --once, print a verdict object (array for multiple PRs)
 
 Exit: 0 ready or merged, 2 merge conflicts, 3 unresolved or re-surfaced review threads or unaddressed PR comments,
 4 failed checks, 5 still waiting (timeout, --once, or a head that has not reached --sha), 6 draft,
@@ -68,6 +70,7 @@ async function parse(argv) {
         sha: { type: "string" },
         "required-checks-only": { type: "boolean", default: false },
         once: { type: "boolean", default: false },
+        json: { type: "boolean", default: false },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -76,23 +79,29 @@ async function parse(argv) {
   }
   const { values, positionals } = parsed;
   if (values.help) return null;
-  if (positionals.length > 1) throw new UsageError("name one pull request");
-  const target = positionals[0] ?? values.pr;
-  if (target === undefined) throw new UsageError("name the pull request: a number or a URL");
+  if (positionals.length > 1 && !values.once) throw new UsageError("name one pull request when polling; multiple PRs require --once");
+  if (values.json && !values.once) throw new UsageError("--json requires --once");
   if (positionals.length && values.pr !== undefined) throw new UsageError("name the pull request once");
-  const resolved = await parsePrTarget(target, { owner: values.owner, repo: values.repo });
-  if (resolved.error) throw new UsageError(resolved.error);
+  const targets = values.pr === undefined ? positionals : [values.pr];
+  if (targets.length === 0) throw new UsageError("name the pull request: a number or a URL");
+  const prs = [];
+  for (const target of targets) {
+    const resolved = await parsePrTarget(target, { owner: values.owner, repo: values.repo });
+    if (resolved.error) throw new UsageError(resolved.error);
+    prs.push(resolved.pr);
+  }
   const sha = values.sha?.toLowerCase();
   if (sha !== undefined && !/^[0-9a-f]{7,40}$/.test(sha)) {
     throw new UsageError(`--sha must be the 7 to 40 hex digits of a commit, not: ${values.sha}`);
   }
   return {
-    pr: resolved.pr,
+    prs,
     timeout: seconds("timeout", values.timeout, { zero: true }),
     interval: clampInterval(seconds("interval", values.interval, { zero: false })),
     sha,
     requiredChecksOnly: values["required-checks-only"],
     once: values.once,
+    json: values.json,
   };
 }
 
@@ -102,9 +111,27 @@ async function main(argv, env) {
     process.stdout.write(USAGE);
     return 0;
   }
-  const { pr, timeout, interval, sha, requiredChecksOnly, once } = options;
   const settingsPath = configPath(env);
-  const settings = settingsFor(loadConfig(settingsPath), pr.owner, pr.repo);
+  const config = loadConfig(settingsPath);
+  const results = [];
+  for (const pr of options.prs) {
+    const settings = settingsFor(config, pr.owner, pr.repo);
+    results.push(await watch(pr, options, { settingsPath, settings, env }));
+  }
+  if (options.json) {
+    const verdicts = results.map((result) => result.fields);
+    process.stdout.write(`${JSON.stringify(verdicts.length === 1 ? verdicts[0] : verdicts, null, 2)}\n`);
+  } else if (results.length === 1) {
+    process.stdout.write(results[0].text);
+  } else {
+    for (const { fields } of results) {
+      process.stdout.write(`${fields.pr}  ${fields.verdict}${fields.head ? ` (${fields.head.slice(0, 7)})` : ""}\n`);
+    }
+  }
+  return Math.max(...results.map(({ fields }) => fields.exitCode));
+}
+
+async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, { settingsPath, settings, env }) {
   const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
   const client = createGhClient(executable, { env });
   const github = createGitHub(client);
@@ -164,12 +191,13 @@ async function main(argv, env) {
   const sleep = () => waitUntilElapsed(elapsed() + interval, { elapsed, remaining });
   const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
   function queryBlocked(exitCode, reason) {
-    process.stdout.write([
-      `BLOCKED: ${reason}`,
-      `pr: https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`,
-      `github cli: ${executable} (${source})`,
-    ].join("\n").concat("\n"));
-    return exitCode;
+    const outcome = { kind: "blocked", exitCode, reason };
+    const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
+    const verdict = `BLOCKED: ${reason}`;
+    return {
+      fields: { ...outcome, verdict, pr: url, githubCli: { executable, source } },
+      text: `${verdict}\npr: ${url}\ngithub cli: ${executable} (${source})\n`,
+    };
   }
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   const seen = new Set();
@@ -182,11 +210,9 @@ async function main(argv, env) {
         view = await observe();
         if (view.waitingForHead) {
           if (once || timedOut()) {
-            process.stdout.write([
-              `BLOCKED: ${once ? "not ready" : `timed out after ${timeout} s`}; waiting for: the head to reach ${shortSha}`,
-              `pr: ${view.facts.url}`,
-            ].join("\n").concat("\n"));
-            return EXIT.timeout;
+            const outcome = stillWaiting([`the head to reach ${shortSha}`], once ? "not ready" : `timed out after ${timeout} s`);
+            const fields = { ...verdictFields(view, outcome), expectedHead: sha };
+            return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
           }
           const line = `waiting for the head to reach ${shortSha}: now ${view.facts.head.slice(0, 7)}`;
           if (line !== progress) log(line);
@@ -227,8 +253,8 @@ async function main(argv, env) {
         outcome = stillWaiting(outcome.waiting, once ? "not ready" : `timed out after ${timeout} s`);
       }
       if (outcome.kind !== "waiting") {
-        process.stdout.write(render(view, outcome));
-        return outcome.exitCode;
+        const fields = verdictFields(view, outcome);
+        return { fields, text: render(fields, view) };
       }
       const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
       if (line !== progress) log(line);

@@ -414,10 +414,10 @@ export function createGhClient(executable, {
     etagCache.set(key, entry);
   }
 
-  function run(args) {
+  function run(args, { input } = {}) {
     return new Promise((resolve, reject) => {
       const child = spawn(executable, args, {
-        stdio: ["ignore", "pipe", "pipe"],
+        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         env: sanitizedEnv(env),
       });
       let stdout = "";
@@ -426,6 +426,13 @@ export function createGhClient(executable, {
       child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
       child.on("error", (error) => reject(new QueryError(
         `cannot run GitHub CLI "${executable}": ${error.message}`, { retryable: false })));
+      if (child.stdin) {
+        // If the CLI exits early, report its exit status and error output.
+        child.stdin.on("error", (error) => {
+          if (error.code !== "EPIPE") reject(new QueryError(`cannot write to "${executable}": ${error.message}`));
+        });
+        child.stdin.end(input);
+      }
       child.on("close", (code) => resolve({ code, stdout, stderr }));
     });
   }
@@ -774,12 +781,12 @@ export function createGhClient(executable, {
     });
   }
 
-  async function json(args, { cacheKey, allowAuthRetry = true } = {}) {
+  async function json(args, { cacheKey, allowAuthRetry = true, input } = {}) {
     const cached = cacheKey ? etagCache.get(cacheKey) : undefined;
     const requestArgs = cached
       ? [...args, "-H", `If-None-Match: ${cached.etag}`, "--include", "--jq", "."]
       : [...args, "--include", "--jq", "."];
-    const { code, stdout, stderr } = await run(requestArgs);
+    const { code, stdout, stderr } = await run(requestArgs, { input });
     const pages = responsePages(stdout);
     // `gh api --include --jq .` exits 0 or 1 with an empty body on HTTP 304.
     if (cached && pages.length === 1 && pages[0].status === 304) {

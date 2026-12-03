@@ -6828,13 +6828,13 @@ index 583fe48499c8f8f71bd2deef4228d1f0129c03c7..3437467331de58a0f302b977c940eaf0
  Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 diff --git a/skills/watch-pr/SKILL.md b/skills/watch-pr/SKILL.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..f9b653758e75a7c68749182dd6b68ba2039fa97b
+index 0000000000000000000000000000000000000000..5cdd82972ef9e9bb317a9c67d07d154e6a21b4b4
 --- /dev/null
 +++ b/skills/watch-pr/SKILL.md
-@@ -0,0 +1,144 @@
+@@ -0,0 +1,166 @@
 +---
 +name: watch-pr
-+description: "Wait for a GitHub PR's checks, reviews, or merge readiness with one background watcher, not a hand-written loop."
++description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch workflow runs (watch-run)."
 +---
 +
 +# Watch a pull request
@@ -6856,7 +6856,8 @@ index 0000000000000000000000000000000000000000..f9b653758e75a7c68749182dd6b68ba2
 +- Name the pull request by URL, or by number with `--repo OWNER/NAME`. A number without `--repo` refers to the `origin` remote of the current directory.
 +- `--timeout SECONDS` ends the watch after that time. The default is 3600. `0` waits without limit.
 +- `--interval SECONDS` is the time between ordinary polls. The default is 60 and the minimum is 30 (lower positive values are clamped to 30 without error to protect GitHub API rate limits).
-+- `--once` prints the verdict for the current state and exits. Run it with `bash` to look without waiting.
++- `--once` prints the verdict for the current state and exits. Pass multiple PR numbers or URLs to print one summary line per PR in input order. The exit code is the highest verdict code, or `0` when each PR is `READY` or `MERGED`. Background polling still accepts one PR only.
++- `--once --json` prints one verdict object, or an array for multiple PRs. It includes the verdict and exit code, head commit, checks, expected checks, reviewers, threads, PR comments, and merge state when available.
 +- `--sha SHA`, full or short, evaluates nothing until GitHub reports that commit as the head. Pass `--sha $(git rev-parse HEAD)` right after `git push`: GitHub can answer the first read with the previous head, and without `--sha` the watcher would judge that older commit's checks and threads. The wait shares the watch's `--timeout` and `--interval`; `--once` reports it without waiting.
 +- `--required-checks-only` treats non-required, non-reviewer checks as optional when `pending` (including `waiting`, `queued`, `in_progress`) or `cancelled`, so manual-approval or non-blocking jobs do not block readiness once required checks and reviewers are green. Explicit failures (`failure`, `timed_out`, `action_required`, etc.) still block with exit 4. Required status checks from branch protection/rulesets and configured reviewer checks are never ignored. Fail-closed: if branch protection and rulesets declare no required status checks for the base branch, the watcher reports `UNKNOWN` (exit 9).
 +- Without `background_command`, run the watcher with `bash` and a `--timeout` below the `bash` time limit.
@@ -6924,9 +6925,30 @@ index 0000000000000000000000000000000000000000..f9b653758e75a7c68749182dd6b68ba2
 +
 +# Minimize an addressed PR conversation comment (e.g. an attributed review flag) as resolved
 +node SKILL_DIRECTORY/scripts/pr-threads.mjs --repo OWNER/REPO --resolve IC_...
++
++# Apply an ordered batch of replies and resolutions
++node SKILL_DIRECTORY/scripts/pr-threads.mjs --pr 123 --repo OWNER/REPO --batch replies.json
++
++# Change only the named anchors in the current PR description
++node SKILL_DIRECTORY/scripts/pr-threads.mjs https://github.com/OWNER/REPO/pull/123 --patch-body edits.json
 +```
 +
-+Exit codes for `pr-threads.mjs`: `0` success, `7` GitHub query failed, `64` usage or configuration error.
++`--batch` reads an array or `{"items":[...]}`. Use `-` to read JSON from stdin. Each item has an `id` and at least one action:
++
++```json
++[
++  {"id":"PRRT_example","bodyFile":"reply.md","resolve":true,"expectedLatestCommentId":"PRRC_inspected"},
++  {"id":"IC_example","resolve":true}
++]
++```
++
++Use `body` for inline reply text or `bodyFile` for a UTF-8 file relative to the current directory. To resolve an inline thread with replies, copy `latestComment.id` from `--list --json` into `expectedLatestCommentId`. Without that ID, only a thread with no replies can be resolved. The helper checks again after posting a reply and skips resolution if another reply arrived. GitHub does not provide an atomic check-and-resolve operation.
++
++The JSON receipt lists each item in order. `blocked` means the helper skipped the item. `uncertain` names an action that GitHub did not confirm. `partial` includes the posted `reply` and `resolved: false` when resolution was skipped or could not be confirmed. For a partial item, inspect the thread and resolve it separately if needed. Do not post the reply again. If a GitHub request fails, later items are `notAttempted`.
++
++`--patch-body` reads an array of `{"oldText":"exact anchor","newText":"replacement"}` edits from a file or stdin (`-`). Each edit includes the changes from earlier edits. An absent or repeated anchor aborts the entire update. Set `"all":true` to replace every non-overlapping match for that anchor.
++
++Exit codes for `pr-threads.mjs`: `0` success, `7` GitHub request failed or a batch item could not be completed, `64` invalid arguments, patch, or configuration.
 +
 +## Watch a workflow run (`watch-run.mjs`)
 +
@@ -7003,10 +7025,10 @@ index 0000000000000000000000000000000000000000..c8760d677a95d1b6bf40fd16ba391eb8
 +}
 diff --git a/skills/watch-pr/scripts/gh-client.mjs b/skills/watch-pr/scripts/gh-client.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..2740acfb84bda9b45b682823d7fc4a89f3f86015
+index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194a0968823
 --- /dev/null
 +++ b/skills/watch-pr/scripts/gh-client.mjs
-@@ -0,0 +1,870 @@
+@@ -0,0 +1,877 @@
 +// Shared zero-dependency GitHub API client, environment sanitizer, and
 +// rate-limit backoff helpers for watch-pr tools (`watch-pr.mjs`, `pr-threads.mjs`,
 +// and `watch-run.mjs`).
@@ -7423,10 +7445,10 @@ index 0000000000000000000000000000000000000000..2740acfb84bda9b45b682823d7fc4a89
 +    etagCache.set(key, entry);
 +  }
 +
-+  function run(args) {
++  function run(args, { input } = {}) {
 +    return new Promise((resolve, reject) => {
 +      const child = spawn(executable, args, {
-+        stdio: ["ignore", "pipe", "pipe"],
++        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 +        env: sanitizedEnv(env),
 +      });
 +      let stdout = "";
@@ -7435,6 +7457,13 @@ index 0000000000000000000000000000000000000000..2740acfb84bda9b45b682823d7fc4a89
 +      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
 +      child.on("error", (error) => reject(new QueryError(
 +        `cannot run GitHub CLI "${executable}": ${error.message}`, { retryable: false })));
++      if (child.stdin) {
++        // If the CLI exits early, report its exit status and error output.
++        child.stdin.on("error", (error) => {
++          if (error.code !== "EPIPE") reject(new QueryError(`cannot write to "${executable}": ${error.message}`));
++        });
++        child.stdin.end(input);
++      }
 +      child.on("close", (code) => resolve({ code, stdout, stderr }));
 +    });
 +  }
@@ -7783,12 +7812,12 @@ index 0000000000000000000000000000000000000000..2740acfb84bda9b45b682823d7fc4a89
 +    });
 +  }
 +
-+  async function json(args, { cacheKey, allowAuthRetry = true } = {}) {
++  async function json(args, { cacheKey, allowAuthRetry = true, input } = {}) {
 +    const cached = cacheKey ? etagCache.get(cacheKey) : undefined;
 +    const requestArgs = cached
 +      ? [...args, "-H", `If-None-Match: ${cached.etag}`, "--include", "--jq", "."]
 +      : [...args, "--include", "--jq", "."];
-+    const { code, stdout, stderr } = await run(requestArgs);
++    const { code, stdout, stderr } = await run(requestArgs, { input });
 +    const pages = responsePages(stdout);
 +    // `gh api --include --jq .` exits 0 or 1 with an empty body on HTTP 304.
 +    if (cached && pages.length === 1 && pages[0].status === 304) {
@@ -8136,10 +8165,10 @@ index 0000000000000000000000000000000000000000..8974da3d3055944a4b7635954d508062
 +}
 diff --git a/skills/watch-pr/scripts/pr-threads.mjs b/skills/watch-pr/scripts/pr-threads.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..4e5730e8d0a2c68386ce37fd2cf723cee80c19eb
+index 0000000000000000000000000000000000000000..2e541ce7c334db6136540f91ca2e4de46e321124
 --- /dev/null
 +++ b/skills/watch-pr/scripts/pr-threads.mjs
-@@ -0,0 +1,245 @@
+@@ -0,0 +1,433 @@
 +#!/usr/bin/env node
 +// Lists, replies to, and resolves GitHub pull request review threads using the
 +// shared watch-pr repository config and gh-client routing.
@@ -8165,6 +8194,8 @@ index 0000000000000000000000000000000000000000..4e5730e8d0a2c68386ce37fd2cf723ce
 +const USAGE = `Usage: pr-threads.mjs [<number|url>] [--repo OWNER/NAME] [--list] [--all] [--json]
 +       pr-threads.mjs [<number|url>] [--repo OWNER/NAME] --reply <threadId> --body-file <path>
 +       pr-threads.mjs [<number|url>] [--repo OWNER/NAME] --resolve <threadOrCommentId>
++       pr-threads.mjs [<number|url>] [--repo OWNER/NAME] --batch <file|->
++       pr-threads.mjs <number|url> [--repo OWNER/NAME] --patch-body <file|->
 +
 +Lists unresolved PR review threads and unaddressed PR conversation comments, or
 +replies to / resolves them through the repository's configured GitHub CLI
@@ -8182,7 +8213,13 @@ index 0000000000000000000000000000000000000000..4e5730e8d0a2c68386ce37fd2cf723ce
 +  --resolve ID        resolve an inline review thread (PRRT_...) or minimize a PR comment
 +                      (IC_...) as resolved
 +
-+Exit: 0 success, 7 GitHub query failed, 64 usage or configuration error.
++  --batch FILE        apply ordered { id, body?, bodyFile?, resolve?, expectedLatestCommentId? }
++                      items and print a JSON receipt; use "-" for stdin
++  --patch-body FILE   apply ordered { oldText, newText, all? } edits to the PR description;
++                      use "-" for stdin
++
++Exit: 0 success, 7 GitHub query failed or a batch item could not be completed,
++64 usage, invalid patch, or configuration error.
 +`;
 +
 +const REPLY_MUTATION = `mutation($threadId:ID!,$body:String!){
@@ -8203,17 +8240,85 @@ index 0000000000000000000000000000000000000000..4e5730e8d0a2c68386ce37fd2cf723ce
 +  }
 +}`;
 +
++const DISPOSITION_TARGET = `query($id:ID!){
++  node(id:$id){
++    ... on PullRequestReviewThread{
++      pullRequest{number repository{nameWithOwner}}
++      root:comments(first:1){nodes{id}}
++      latest:comments(last:2){nodes{id}}
++    }
++    ... on IssueComment{pullRequest{number repository{nameWithOwner}}}
++  }
++}`;
++const PR_BODY = `query($owner:String!,$repo:String!,$number:Int!){
++  repository(owner:$owner,name:$repo){pullRequest(number:$number){id body}}
++}`;
++const UPDATE_PR_BODY = `mutation($id:ID!,$body:String!){
++  updatePullRequest(input:{pullRequestId:$id,body:$body}){pullRequest{id body}}
++}`;
++
 +class UsageError extends Error {}
++class DispositionRefusal extends Error {}
++
++function readText(path, option) {
++  try {
++    return readFileSync(path === "-" ? 0 : path, "utf8");
++  } catch (error) {
++    throw new UsageError(`cannot read ${option} "${path}": ${error.message}`);
++  }
++}
 +
 +function readBodyFile(path) {
-+  let content;
-+  try {
-+    content = path === "-" ? readFileSync(0, "utf8") : readFileSync(path, "utf8");
-+  } catch (error) {
-+    throw new UsageError(`cannot read --body-file "${path}": ${error.message}`);
-+  }
++  const content = readText(path, "--body-file");
 +  if (!content.trim()) throw new UsageError("--body-file must not be empty");
 +  return content;
++}
++
++function readItems(path, option, key) {
++  const content = readText(path, option);
++  let parsed;
++  try {
++    parsed = JSON.parse(content);
++  } catch (error) {
++    throw new UsageError(`${option} requires valid JSON: ${error.message}`);
++  }
++  const items = Array.isArray(parsed) ? parsed : parsed?.[key];
++  if (!Array.isArray(items) || items.length === 0) {
++    throw new UsageError(`${option} requires a non-empty array or an object with a "${key}" array`);
++  }
++  return items;
++}
++
++function readBatch(path) {
++  return readItems(path, "--batch", "items").map((item, index) => {
++    const { id, body, bodyFile, resolve, expectedLatestCommentId } = item ?? {};
++    const inline = typeof id === "string" && /^PRRT_[\w-]+$/.test(id);
++    const reply = body !== undefined || bodyFile !== undefined;
++    if (
++      (!inline && !(typeof id === "string" && /^IC_[\w-]+$/.test(id))) ||
++      (!reply && resolve !== true) ||
++      (resolve !== undefined && typeof resolve !== "boolean") ||
++      (reply && !inline) ||
++      (body !== undefined && (typeof body !== "string" || !body.trim() || bodyFile !== undefined)) ||
++      (bodyFile !== undefined && (typeof bodyFile !== "string" || !bodyFile || bodyFile === "-")) ||
++      (expectedLatestCommentId !== undefined &&
++        (!inline || typeof expectedLatestCommentId !== "string" || !expectedLatestCommentId))
++    ) {
++      throw new UsageError(`invalid --batch item ${index + 1}: need a PRRT_ or IC_ id and a valid reply or resolve action`);
++    }
++    return { id, inline, body: bodyFile === undefined ? body : readBodyFile(bodyFile), resolve, expectedLatestCommentId };
++  });
++}
++
++function readEdits(path) {
++  return readItems(path, "--patch-body", "edits").map((edit, index) => {
++    const { oldText, newText, all } = edit ?? {};
++    if (typeof oldText !== "string" || !oldText || typeof newText !== "string" ||
++        (all !== undefined && typeof all !== "boolean")) {
++      throw new UsageError(`invalid --patch-body edit ${index + 1}: need non-empty oldText, string newText, and optional boolean all`);
++    }
++    return { oldText, newText, all };
++  });
 +}
 +
 +async function parse(argv) {
@@ -8232,6 +8337,8 @@ index 0000000000000000000000000000000000000000..4e5730e8d0a2c68386ce37fd2cf723ce
 +        reply: { type: "string" },
 +        "body-file": { type: "string" },
 +        resolve: { type: "string" },
++        batch: { type: "string" },
++        "patch-body": { type: "string" },
 +        help: { type: "boolean", short: "h", default: false },
 +      },
 +    });
@@ -8251,10 +8358,20 @@ index 0000000000000000000000000000000000000000..4e5730e8d0a2c68386ce37fd2cf723ce
 +  if (replyId && !values["body-file"]) throw new UsageError("--reply requires --body-file <path>");
 +  if (!replyId && values["body-file"] !== undefined) throw new UsageError("--body-file can only be used with --reply");
 +
-+  const hasMutation = Boolean(replyId || resolveId);
++  const batchFile = values.batch;
++  const patchFile = values["patch-body"];
++  if ((batchFile !== undefined || patchFile !== undefined) &&
++      (replyId || resolveId || values.list || values.all ||
++      (batchFile !== undefined && patchFile !== undefined))) {
++    throw new UsageError("use --batch or --patch-body on its own");
++  }
++  if (patchFile !== undefined && target === undefined) {
++    throw new UsageError("--patch-body requires a pull request number or URL");
++  }
++  const hasMutation = Boolean(replyId || resolveId || batchFile !== undefined || patchFile !== undefined);
 +  const doList = values.list || (!hasMutation && target !== undefined);
 +  if (!doList && !hasMutation) {
-+    throw new UsageError("specify --list <number|url>, --reply <threadId> --body-file <path>, or --resolve <threadId>");
++    throw new UsageError("specify a pull request or an action: --reply, --resolve, --batch, or --patch-body");
 +  }
 +  if (doList && target === undefined) throw new UsageError("--list requires a pull request number or URL");
 +
@@ -8279,6 +8396,8 @@ index 0000000000000000000000000000000000000000..4e5730e8d0a2c68386ce37fd2cf723ce
 +    replyId: replyId ?? null,
 +    bodyFile: values["body-file"] ?? null,
 +    resolveId: resolveId ?? null,
++    batch: batchFile === undefined ? null : readBatch(batchFile),
++    edits: patchFile === undefined ? null : readEdits(patchFile),
 +  };
 +}
 +
@@ -8308,6 +8427,99 @@ index 0000000000000000000000000000000000000000..4e5730e8d0a2c68386ce37fd2cf723ce
 +  return thread;
 +}
 +
++async function patchBody(client, pr, edits) {
++  const result = await client.graphql(PR_BODY, pr);
++  const current = result?.data?.repository?.pullRequest;
++  if (!current?.id || (current.body !== null && typeof current.body !== "string")) {
++    throw new QueryError("GitHub returned no pull request description");
++  }
++  const original = current.body ?? "";
++  let body = original;
++  for (const [index, { oldText, newText, all }] of edits.entries()) {
++    const first = body.indexOf(oldText);
++    if (first < 0) throw new UsageError(`--patch-body edit ${index + 1}: oldText was not found`);
++    if (!all && first !== body.lastIndexOf(oldText)) {
++      throw new UsageError(`--patch-body edit ${index + 1}: oldText matches more than once; use a unique anchor or set all: true`);
++    }
++    body = body.replaceAll(oldText, () => newText);
++  }
++  if (body === original) return false;
++
++  const updated = await client.json(["api", "graphql", "--input", "-"], {
++    input: JSON.stringify({ query: UPDATE_PR_BODY, variables: { id: current.id, body } }),
++    allowAuthRetry: false,
++  });
++  if (updated?.data?.updatePullRequest?.pullRequest?.body !== body) {
++    throw new QueryError("GitHub did not confirm the new PR description; inspect it before retrying");
++  }
++  return true;
++}
++
++async function dispositionTarget(client, id, options) {
++  const result = await client.graphql(DISPOSITION_TARGET, { id });
++  const target = result?.data?.node;
++  const repo = `${options.repo.owner}/${options.repo.repo}`.toLowerCase();
++  if (target?.pullRequest?.repository?.nameWithOwner?.toLowerCase() !== repo ||
++      (options.pr && target.pullRequest.number !== options.pr.number)) {
++    throw new DispositionRefusal(`${id} is not on the selected ${options.pr ? "pull request" : "repository"}`);
++  }
++  return target;
++}
++
++async function runBatch(client, options) {
++  const receipts = [];
++  let halted = false;
++  for (const [index, item] of options.batch.entries()) {
++    const { id, body, resolve, expectedLatestCommentId, inline } = item;
++    const receipt = { item: index + 1, id, status: "ok" };
++    receipts.push(receipt);
++    if (halted) {
++      receipt.status = "notAttempted";
++      continue;
++    }
++    let inFlight = null;
++    try {
++      const target = await dispositionTarget(client, id, options);
++      const latestId = target.latest?.nodes?.at(-1)?.id;
++      const expected = expectedLatestCommentId ?? (inline && resolve ? target.root?.nodes?.[0]?.id : undefined);
++      if ((inline && resolve && !expected) || (expected !== undefined && latestId !== expected)) {
++        throw new DispositionRefusal(`latest comment is ${latestId ?? "unknown"}; inspect the thread and supply expectedLatestCommentId`);
++      }
++      if (body !== undefined) {
++        inFlight = "reply";
++        const comment = await replyToThread(client, id, body);
++        receipt.reply = { id: comment.id, url: comment.url ?? null };
++        inFlight = null;
++        if (resolve) {
++          // Check the comment directly before our reply as well as the latest comment.
++          const nodes = (await dispositionTarget(client, id, options)).latest?.nodes;
++          if (!comment.id || nodes?.at(-2)?.id !== latestId || nodes?.at(-1)?.id !== comment.id) {
++            throw new DispositionRefusal("thread changed while replying; inspect it before resolving");
++          }
++        }
++      }
++      if (resolve) {
++        inFlight = inline ? "resolve" : "minimize";
++        await resolveThread(client, id);
++        receipt[inFlight === "resolve" ? "resolved" : "minimized"] = true;
++      }
++    } catch (error) {
++      if (!(error instanceof QueryError || error instanceof DispositionRefusal)) throw error;
++      if (receipt.reply) {
++        receipt.status = "partial";
++        receipt.resolved = false;
++      } else {
++        receipt.status = inFlight ? "uncertain" : "blocked";
++      }
++      if (inFlight) receipt.uncertainAction = inFlight;
++      receipt.error = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
++      halted = error instanceof QueryError;
++    }
++  }
++  process.stdout.write(`${JSON.stringify({ items: receipts }, null, 2)}\n`);
++  return receipts.every((receipt) => receipt.status === "ok") ? 0 : EXIT.queryFailed;
++}
++
 +async function main(argv, env) {
 +  const options = await parse(argv);
 +  if (options === null) {
@@ -8322,6 +8534,11 @@ index 0000000000000000000000000000000000000000..4e5730e8d0a2c68386ce37fd2cf723ce
 +  const github = createGitHub(client);
 +
 +  try {
++    if (options.batch) return await runBatch(client, options);
++    if (options.edits) {
++      const changed = await patchBody(client, options.pr, options.edits);
++      process.stdout.write(`${changed ? "updated" : "unchanged"}: https://github.com/${options.pr.owner}/${options.pr.repo}/pull/${options.pr.number}\n`);
++    }
 +    if (options.replyId) {
 +      const comment = await replyToThread(client, options.replyId, body);
 +      process.stdout.write(`replied: ${options.replyId} -> ${comment.url ?? comment.id}\n`);
@@ -9324,10 +9541,10 @@ index 0000000000000000000000000000000000000000..7ee236a8170f556b38b8f46425174fa4
 +}
 diff --git a/skills/watch-pr/scripts/verdict.mjs b/skills/watch-pr/scripts/verdict.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..0fc5a130466f2c44099f5bb0cd72013bbce902c1
+index 0000000000000000000000000000000000000000..31f2da6e6afad1e84ca421f303d59aab7217461b
 --- /dev/null
 +++ b/skills/watch-pr/scripts/verdict.mjs
-@@ -0,0 +1,452 @@
+@@ -0,0 +1,456 @@
 +// Turns one observation of a pull request into the merge-readiness verdict:
 +// what the watcher decides, and the short block it prints last.
 +
@@ -9683,21 +9900,10 @@ index 0000000000000000000000000000000000000000..0fc5a130466f2c44099f5bb0cd72013b
 +  return `${lines.join("\n")}\n`;
 +}
 +
-+/**
-+ * The verdict block: at most BLOCK_LINES lines and BLOCK_BYTES bytes, newline included.
-+ *
-+ * Reviewers, failed checks and review threads are listed while they fit; the rest is counted.
-+ *
-+ * @param {object} view
-+ * @param {{ owner: string, repo: string, number: number }} view.pr
-+ * @param {string | null} view.startHead Head commit when the watch began.
-+ * @param {string} view.configPath Shown when no reviewer rule applies.
-+ */
-+export function render({
-+  pr,
-+  startHead,
-+  configPath,
++/** The data shared by the human verdict and `watch-pr --once --json`. */
++export function verdictFields({
 +  facts,
++  startHead,
 +  checks,
 +  expected,
 +  reviewers,
@@ -9706,21 +9912,44 @@ index 0000000000000000000000000000000000000000..0fc5a130466f2c44099f5bb0cd72013b
 +  textReviewerRules = [],
 +  requiredChecksOnly = false,
 +}, outcome) {
-+  const head = facts.head;
-+  const top = [headline(outcome), `pr: ${facts.url}`];
-+  if (facts.state !== "OPEN") {
-+    top.push(facts.state === "MERGED"
-+      ? `commit: ${head} merged at ${facts.mergedAt}${facts.mergeCommit ? ` as ${short(facts.mergeCommit)}` : ""}`
++  const identity = { ...outcome, verdict: headline(outcome), pr: facts.url, head: facts.head, state: facts.state };
++  if (facts.state === "MERGED") return { ...identity, mergedAt: facts.mergedAt, mergeCommit: facts.mergeCommit };
++  if (facts.state !== "OPEN" || !startHead) return identity;
++  return {
++    ...identity,
++    startHead,
++    checks: partitionChecks(checks, { required: expected.required, reviewerChecks, requiredChecksOnly }),
++    expected,
++    requiredChecksOnly,
++    reviewers,
++    threads: actionableThreads(
++      facts.allThreads ?? [...(facts.threads ?? []), ...(facts.resurfacedThreads ?? [])],
++      { prAuthor: facts.author ?? null },
++    ),
++    unaddressedComments: unaddressedIssueComments(facts.issueComments ?? [], {
++      prAuthor: facts.author ?? null,
++      textReviewerRules,
++    }),
++    merge: {
++      mergeable: facts.mergeable, mergeState: facts.mergeState, reviewDecision: facts.reviewDecision,
++      isDraft: facts.isDraft, baseRef: facts.baseRef, mergeWithoutApproval,
++    },
++  };
++}
++
++/** The bounded human verdict. Reviewers, failed checks and threads are listed while they fit. */
++export function render(fields, { pr, configPath }) {
++  const { verdict, pr: url, head, startHead, state, mergedAt, mergeCommit, checks: buckets, expected,
++    requiredChecksOnly, reviewers, threads: threadState, unaddressedComments, merge } = fields;
++  const top = [verdict, `pr: ${url}`];
++  if (state !== "OPEN") {
++    top.push(state === "MERGED"
++      ? `commit: ${head} merged at ${mergedAt}${mergeCommit ? ` as ${short(mergeCommit)}` : ""}`
 +      : `commit: ${head}`);
 +    return `${top.join("\n")}\n`;
 +  }
 +  top.push(`commit: ${head} (${startHead === head
 +    ? "head did not move during this watch" : `head moved during this watch; it started on ${short(startHead)}`})`);
-+  const buckets = partitionChecks(checks, {
-+    required: expected.required,
-+    reviewerChecks,
-+    requiredChecksOnly,
-+  });
 +  const countParts = [
 +    `${buckets.passed.length} passed`,
 +    `${buckets.failed.length} failed`,
@@ -9731,14 +9960,6 @@ index 0000000000000000000000000000000000000000..0fc5a130466f2c44099f5bb0cd72013b
 +  top.push(`checks on ${short(head)}: ${countParts.join(", ")}`);
 +  const pendingNames = buckets.pending.map((check) => check.name);
 +  const ignoredLabels = buckets.ignored.map((check) => `${check.name} (${check.detail})`);
-+  const unaddressedComments = unaddressedIssueComments(facts.issueComments ?? [], {
-+    prAuthor: facts.author ?? null,
-+    textReviewerRules,
-+  });
-+  const threadState = actionableThreads(
-+    facts.allThreads ?? [...(facts.threads ?? []), ...(facts.resurfacedThreads ?? [])],
-+    { prAuthor: facts.author ?? null },
-+  );
 +  const threadHeading = threadState.resurfaced.length
 +    ? `unresolved review threads: ${threadState.unresolved.length} (+${threadState.resurfaced.length} resolved with new ${threadState.resurfaced.length === 1 ? "reply" : "replies"})`
 +    : `unresolved review threads: ${threadState.unresolved.length}`;
@@ -9777,15 +9998,15 @@ index 0000000000000000000000000000000000000000..0fc5a130466f2c44099f5bb0cd72013b
 +  // Failed checks belong under the checks line, so they are printed first.
 +  return formatBoundedBlock(top, parts, {
 +    order: [parts[1], parts[0], parts[2], ...(parts[3] ? [parts[3]] : [])],
-+    bottom: [mergeLine(facts, mergeWithoutApproval)],
++    bottom: [mergeLine(merge, merge.mergeWithoutApproval)],
 +  });
 +}
 diff --git a/skills/watch-pr/scripts/watch-pr.mjs b/skills/watch-pr/scripts/watch-pr.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..8bac42d226d86a6465df401225b9553e610c93e0
+index 0000000000000000000000000000000000000000..14042cfb4838d5ca35b84930e01a1bcdb7c8854b
 --- /dev/null
 +++ b/skills/watch-pr/scripts/watch-pr.mjs
-@@ -0,0 +1,249 @@
+@@ -0,0 +1,275 @@
 +#!/usr/bin/env node
 +// Waits until one pull request is ready to merge or blocked, then prints a
 +// short verdict as the last output. See ../SKILL.md for the verdict and exit codes.
@@ -9810,9 +10031,10 @@ index 0000000000000000000000000000000000000000..8bac42d226d86a6465df401225b9553e
 +  resolveGitHubCli,
 +  settingsFor,
 +} from "./repo-config.mjs";
-+import { EXIT, assess, expectedChecks, render, reviewerStates, stillWaiting } from "./verdict.mjs";
++import { EXIT, assess, expectedChecks, render, reviewerStates, stillWaiting, verdictFields } from "./verdict.mjs";
 +
 +const USAGE = `Usage: watch-pr.mjs <number|url> [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA] [--required-checks-only] [--once]
++       watch-pr.mjs --once [--json] <number|url> [<number|url> ...]
 +
 +Waits until the pull request is ready to merge or blocked. The last output is the verdict.
 +
@@ -9823,7 +10045,8 @@ index 0000000000000000000000000000000000000000..8bac42d226d86a6465df401225b9553e
 +  --sha                   evaluate only once the pull request head is this commit, full or short
 +  --required-checks-only  treat non-required checks as optional when pending or cancelled
 +                          (requires branch protection or rulesets to declare required checks)
-+  --once                  print the verdict for the current state and exit
++  --once                  print the current verdict and exit; multiple PRs print one line each
++  --json                  with --once, print a verdict object (array for multiple PRs)
 +
 +Exit: 0 ready or merged, 2 merge conflicts, 3 unresolved or re-surfaced review threads or unaddressed PR comments,
 +4 failed checks, 5 still waiting (timeout, --once, or a head that has not reached --sha), 6 draft,
@@ -9856,6 +10079,7 @@ index 0000000000000000000000000000000000000000..8bac42d226d86a6465df401225b9553e
 +        sha: { type: "string" },
 +        "required-checks-only": { type: "boolean", default: false },
 +        once: { type: "boolean", default: false },
++        json: { type: "boolean", default: false },
 +        help: { type: "boolean", short: "h", default: false },
 +      },
 +    });
@@ -9864,23 +10088,29 @@ index 0000000000000000000000000000000000000000..8bac42d226d86a6465df401225b9553e
 +  }
 +  const { values, positionals } = parsed;
 +  if (values.help) return null;
-+  if (positionals.length > 1) throw new UsageError("name one pull request");
-+  const target = positionals[0] ?? values.pr;
-+  if (target === undefined) throw new UsageError("name the pull request: a number or a URL");
++  if (positionals.length > 1 && !values.once) throw new UsageError("name one pull request when polling; multiple PRs require --once");
++  if (values.json && !values.once) throw new UsageError("--json requires --once");
 +  if (positionals.length && values.pr !== undefined) throw new UsageError("name the pull request once");
-+  const resolved = await parsePrTarget(target, { owner: values.owner, repo: values.repo });
-+  if (resolved.error) throw new UsageError(resolved.error);
++  const targets = values.pr === undefined ? positionals : [values.pr];
++  if (targets.length === 0) throw new UsageError("name the pull request: a number or a URL");
++  const prs = [];
++  for (const target of targets) {
++    const resolved = await parsePrTarget(target, { owner: values.owner, repo: values.repo });
++    if (resolved.error) throw new UsageError(resolved.error);
++    prs.push(resolved.pr);
++  }
 +  const sha = values.sha?.toLowerCase();
 +  if (sha !== undefined && !/^[0-9a-f]{7,40}$/.test(sha)) {
 +    throw new UsageError(`--sha must be the 7 to 40 hex digits of a commit, not: ${values.sha}`);
 +  }
 +  return {
-+    pr: resolved.pr,
++    prs,
 +    timeout: seconds("timeout", values.timeout, { zero: true }),
 +    interval: clampInterval(seconds("interval", values.interval, { zero: false })),
 +    sha,
 +    requiredChecksOnly: values["required-checks-only"],
 +    once: values.once,
++    json: values.json,
 +  };
 +}
 +
@@ -9890,9 +10120,27 @@ index 0000000000000000000000000000000000000000..8bac42d226d86a6465df401225b9553e
 +    process.stdout.write(USAGE);
 +    return 0;
 +  }
-+  const { pr, timeout, interval, sha, requiredChecksOnly, once } = options;
 +  const settingsPath = configPath(env);
-+  const settings = settingsFor(loadConfig(settingsPath), pr.owner, pr.repo);
++  const config = loadConfig(settingsPath);
++  const results = [];
++  for (const pr of options.prs) {
++    const settings = settingsFor(config, pr.owner, pr.repo);
++    results.push(await watch(pr, options, { settingsPath, settings, env }));
++  }
++  if (options.json) {
++    const verdicts = results.map((result) => result.fields);
++    process.stdout.write(`${JSON.stringify(verdicts.length === 1 ? verdicts[0] : verdicts, null, 2)}\n`);
++  } else if (results.length === 1) {
++    process.stdout.write(results[0].text);
++  } else {
++    for (const { fields } of results) {
++      process.stdout.write(`${fields.pr}  ${fields.verdict}${fields.head ? ` (${fields.head.slice(0, 7)})` : ""}\n`);
++    }
++  }
++  return Math.max(...results.map(({ fields }) => fields.exitCode));
++}
++
++async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, { settingsPath, settings, env }) {
 +  const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
 +  const client = createGhClient(executable, { env });
 +  const github = createGitHub(client);
@@ -9952,12 +10200,13 @@ index 0000000000000000000000000000000000000000..8bac42d226d86a6465df401225b9553e
 +  const sleep = () => waitUntilElapsed(elapsed() + interval, { elapsed, remaining });
 +  const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
 +  function queryBlocked(exitCode, reason) {
-+    process.stdout.write([
-+      `BLOCKED: ${reason}`,
-+      `pr: https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`,
-+      `github cli: ${executable} (${source})`,
-+    ].join("\n").concat("\n"));
-+    return exitCode;
++    const outcome = { kind: "blocked", exitCode, reason };
++    const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
++    const verdict = `BLOCKED: ${reason}`;
++    return {
++      fields: { ...outcome, verdict, pr: url, githubCli: { executable, source } },
++      text: `${verdict}\npr: ${url}\ngithub cli: ${executable} (${source})\n`,
++    };
 +  }
 +  const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
 +  const seen = new Set();
@@ -9970,11 +10219,9 @@ index 0000000000000000000000000000000000000000..8bac42d226d86a6465df401225b9553e
 +        view = await observe();
 +        if (view.waitingForHead) {
 +          if (once || timedOut()) {
-+            process.stdout.write([
-+              `BLOCKED: ${once ? "not ready" : `timed out after ${timeout} s`}; waiting for: the head to reach ${shortSha}`,
-+              `pr: ${view.facts.url}`,
-+            ].join("\n").concat("\n"));
-+            return EXIT.timeout;
++            const outcome = stillWaiting([`the head to reach ${shortSha}`], once ? "not ready" : `timed out after ${timeout} s`);
++            const fields = { ...verdictFields(view, outcome), expectedHead: sha };
++            return { fields, text: `${fields.verdict}\npr: ${fields.pr}\n` };
 +          }
 +          const line = `waiting for the head to reach ${shortSha}: now ${view.facts.head.slice(0, 7)}`;
 +          if (line !== progress) log(line);
@@ -10015,8 +10262,8 @@ index 0000000000000000000000000000000000000000..8bac42d226d86a6465df401225b9553e
 +        outcome = stillWaiting(outcome.waiting, once ? "not ready" : `timed out after ${timeout} s`);
 +      }
 +      if (outcome.kind !== "waiting") {
-+        process.stdout.write(render(view, outcome));
-+        return outcome.exitCode;
++        const fields = verdictFields(view, outcome);
++        return { fields, text: render(fields, view) };
 +      }
 +      const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
 +      if (line !== progress) log(line);

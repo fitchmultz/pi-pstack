@@ -23,6 +23,8 @@ import { EXIT } from "./verdict.mjs";
 const USAGE = `Usage: pr-threads.mjs [<number|url>] [--repo OWNER/NAME] [--list] [--all] [--json]
        pr-threads.mjs [<number|url>] [--repo OWNER/NAME] --reply <threadId> --body-file <path>
        pr-threads.mjs [<number|url>] [--repo OWNER/NAME] --resolve <threadOrCommentId>
+       pr-threads.mjs [<number|url>] [--repo OWNER/NAME] --batch <file|->
+       pr-threads.mjs <number|url> [--repo OWNER/NAME] --patch-body <file|->
 
 Lists unresolved PR review threads and unaddressed PR conversation comments, or
 replies to / resolves them through the repository's configured GitHub CLI
@@ -40,7 +42,13 @@ replies to / resolves them through the repository's configured GitHub CLI
   --resolve ID        resolve an inline review thread (PRRT_...) or minimize a PR comment
                       (IC_...) as resolved
 
-Exit: 0 success, 7 GitHub query failed, 64 usage or configuration error.
+  --batch FILE        apply ordered { id, body?, bodyFile?, resolve?, expectedLatestCommentId? }
+                      items and print a JSON receipt; use "-" for stdin
+  --patch-body FILE   apply ordered { oldText, newText, all? } edits to the PR description;
+                      use "-" for stdin
+
+Exit: 0 success, 7 GitHub query failed or a batch item could not be completed,
+64 usage, invalid patch, or configuration error.
 `;
 
 const REPLY_MUTATION = `mutation($threadId:ID!,$body:String!){
@@ -61,17 +69,85 @@ const MINIMIZE_MUTATION = `mutation($subjectId:ID!){
   }
 }`;
 
+const DISPOSITION_TARGET = `query($id:ID!){
+  node(id:$id){
+    ... on PullRequestReviewThread{
+      pullRequest{number repository{nameWithOwner}}
+      root:comments(first:1){nodes{id}}
+      latest:comments(last:2){nodes{id}}
+    }
+    ... on IssueComment{pullRequest{number repository{nameWithOwner}}}
+  }
+}`;
+const PR_BODY = `query($owner:String!,$repo:String!,$number:Int!){
+  repository(owner:$owner,name:$repo){pullRequest(number:$number){id body}}
+}`;
+const UPDATE_PR_BODY = `mutation($id:ID!,$body:String!){
+  updatePullRequest(input:{pullRequestId:$id,body:$body}){pullRequest{id body}}
+}`;
+
 class UsageError extends Error {}
+class DispositionRefusal extends Error {}
+
+function readText(path, option) {
+  try {
+    return readFileSync(path === "-" ? 0 : path, "utf8");
+  } catch (error) {
+    throw new UsageError(`cannot read ${option} "${path}": ${error.message}`);
+  }
+}
 
 function readBodyFile(path) {
-  let content;
-  try {
-    content = path === "-" ? readFileSync(0, "utf8") : readFileSync(path, "utf8");
-  } catch (error) {
-    throw new UsageError(`cannot read --body-file "${path}": ${error.message}`);
-  }
+  const content = readText(path, "--body-file");
   if (!content.trim()) throw new UsageError("--body-file must not be empty");
   return content;
+}
+
+function readItems(path, option, key) {
+  const content = readText(path, option);
+  let parsed;
+  try {
+    parsed = JSON.parse(content);
+  } catch (error) {
+    throw new UsageError(`${option} requires valid JSON: ${error.message}`);
+  }
+  const items = Array.isArray(parsed) ? parsed : parsed?.[key];
+  if (!Array.isArray(items) || items.length === 0) {
+    throw new UsageError(`${option} requires a non-empty array or an object with a "${key}" array`);
+  }
+  return items;
+}
+
+function readBatch(path) {
+  return readItems(path, "--batch", "items").map((item, index) => {
+    const { id, body, bodyFile, resolve, expectedLatestCommentId } = item ?? {};
+    const inline = typeof id === "string" && /^PRRT_[\w-]+$/.test(id);
+    const reply = body !== undefined || bodyFile !== undefined;
+    if (
+      (!inline && !(typeof id === "string" && /^IC_[\w-]+$/.test(id))) ||
+      (!reply && resolve !== true) ||
+      (resolve !== undefined && typeof resolve !== "boolean") ||
+      (reply && !inline) ||
+      (body !== undefined && (typeof body !== "string" || !body.trim() || bodyFile !== undefined)) ||
+      (bodyFile !== undefined && (typeof bodyFile !== "string" || !bodyFile || bodyFile === "-")) ||
+      (expectedLatestCommentId !== undefined &&
+        (!inline || typeof expectedLatestCommentId !== "string" || !expectedLatestCommentId))
+    ) {
+      throw new UsageError(`invalid --batch item ${index + 1}: need a PRRT_ or IC_ id and a valid reply or resolve action`);
+    }
+    return { id, inline, body: bodyFile === undefined ? body : readBodyFile(bodyFile), resolve, expectedLatestCommentId };
+  });
+}
+
+function readEdits(path) {
+  return readItems(path, "--patch-body", "edits").map((edit, index) => {
+    const { oldText, newText, all } = edit ?? {};
+    if (typeof oldText !== "string" || !oldText || typeof newText !== "string" ||
+        (all !== undefined && typeof all !== "boolean")) {
+      throw new UsageError(`invalid --patch-body edit ${index + 1}: need non-empty oldText, string newText, and optional boolean all`);
+    }
+    return { oldText, newText, all };
+  });
 }
 
 async function parse(argv) {
@@ -90,6 +166,8 @@ async function parse(argv) {
         reply: { type: "string" },
         "body-file": { type: "string" },
         resolve: { type: "string" },
+        batch: { type: "string" },
+        "patch-body": { type: "string" },
         help: { type: "boolean", short: "h", default: false },
       },
     });
@@ -109,10 +187,20 @@ async function parse(argv) {
   if (replyId && !values["body-file"]) throw new UsageError("--reply requires --body-file <path>");
   if (!replyId && values["body-file"] !== undefined) throw new UsageError("--body-file can only be used with --reply");
 
-  const hasMutation = Boolean(replyId || resolveId);
+  const batchFile = values.batch;
+  const patchFile = values["patch-body"];
+  if ((batchFile !== undefined || patchFile !== undefined) &&
+      (replyId || resolveId || values.list || values.all ||
+      (batchFile !== undefined && patchFile !== undefined))) {
+    throw new UsageError("use --batch or --patch-body on its own");
+  }
+  if (patchFile !== undefined && target === undefined) {
+    throw new UsageError("--patch-body requires a pull request number or URL");
+  }
+  const hasMutation = Boolean(replyId || resolveId || batchFile !== undefined || patchFile !== undefined);
   const doList = values.list || (!hasMutation && target !== undefined);
   if (!doList && !hasMutation) {
-    throw new UsageError("specify --list <number|url>, --reply <threadId> --body-file <path>, or --resolve <threadId>");
+    throw new UsageError("specify a pull request or an action: --reply, --resolve, --batch, or --patch-body");
   }
   if (doList && target === undefined) throw new UsageError("--list requires a pull request number or URL");
 
@@ -137,6 +225,8 @@ async function parse(argv) {
     replyId: replyId ?? null,
     bodyFile: values["body-file"] ?? null,
     resolveId: resolveId ?? null,
+    batch: batchFile === undefined ? null : readBatch(batchFile),
+    edits: patchFile === undefined ? null : readEdits(patchFile),
   };
 }
 
@@ -166,6 +256,99 @@ export async function resolveThread(client, targetId) {
   return thread;
 }
 
+async function patchBody(client, pr, edits) {
+  const result = await client.graphql(PR_BODY, pr);
+  const current = result?.data?.repository?.pullRequest;
+  if (!current?.id || (current.body !== null && typeof current.body !== "string")) {
+    throw new QueryError("GitHub returned no pull request description");
+  }
+  const original = current.body ?? "";
+  let body = original;
+  for (const [index, { oldText, newText, all }] of edits.entries()) {
+    const first = body.indexOf(oldText);
+    if (first < 0) throw new UsageError(`--patch-body edit ${index + 1}: oldText was not found`);
+    if (!all && first !== body.lastIndexOf(oldText)) {
+      throw new UsageError(`--patch-body edit ${index + 1}: oldText matches more than once; use a unique anchor or set all: true`);
+    }
+    body = body.replaceAll(oldText, () => newText);
+  }
+  if (body === original) return false;
+
+  const updated = await client.json(["api", "graphql", "--input", "-"], {
+    input: JSON.stringify({ query: UPDATE_PR_BODY, variables: { id: current.id, body } }),
+    allowAuthRetry: false,
+  });
+  if (updated?.data?.updatePullRequest?.pullRequest?.body !== body) {
+    throw new QueryError("GitHub did not confirm the new PR description; inspect it before retrying");
+  }
+  return true;
+}
+
+async function dispositionTarget(client, id, options) {
+  const result = await client.graphql(DISPOSITION_TARGET, { id });
+  const target = result?.data?.node;
+  const repo = `${options.repo.owner}/${options.repo.repo}`.toLowerCase();
+  if (target?.pullRequest?.repository?.nameWithOwner?.toLowerCase() !== repo ||
+      (options.pr && target.pullRequest.number !== options.pr.number)) {
+    throw new DispositionRefusal(`${id} is not on the selected ${options.pr ? "pull request" : "repository"}`);
+  }
+  return target;
+}
+
+async function runBatch(client, options) {
+  const receipts = [];
+  let halted = false;
+  for (const [index, item] of options.batch.entries()) {
+    const { id, body, resolve, expectedLatestCommentId, inline } = item;
+    const receipt = { item: index + 1, id, status: "ok" };
+    receipts.push(receipt);
+    if (halted) {
+      receipt.status = "notAttempted";
+      continue;
+    }
+    let inFlight = null;
+    try {
+      const target = await dispositionTarget(client, id, options);
+      const latestId = target.latest?.nodes?.at(-1)?.id;
+      const expected = expectedLatestCommentId ?? (inline && resolve ? target.root?.nodes?.[0]?.id : undefined);
+      if ((inline && resolve && !expected) || (expected !== undefined && latestId !== expected)) {
+        throw new DispositionRefusal(`latest comment is ${latestId ?? "unknown"}; inspect the thread and supply expectedLatestCommentId`);
+      }
+      if (body !== undefined) {
+        inFlight = "reply";
+        const comment = await replyToThread(client, id, body);
+        receipt.reply = { id: comment.id, url: comment.url ?? null };
+        inFlight = null;
+        if (resolve) {
+          // Check the comment directly before our reply as well as the latest comment.
+          const nodes = (await dispositionTarget(client, id, options)).latest?.nodes;
+          if (!comment.id || nodes?.at(-2)?.id !== latestId || nodes?.at(-1)?.id !== comment.id) {
+            throw new DispositionRefusal("thread changed while replying; inspect it before resolving");
+          }
+        }
+      }
+      if (resolve) {
+        inFlight = inline ? "resolve" : "minimize";
+        await resolveThread(client, id);
+        receipt[inFlight === "resolve" ? "resolved" : "minimized"] = true;
+      }
+    } catch (error) {
+      if (!(error instanceof QueryError || error instanceof DispositionRefusal)) throw error;
+      if (receipt.reply) {
+        receipt.status = "partial";
+        receipt.resolved = false;
+      } else {
+        receipt.status = inFlight ? "uncertain" : "blocked";
+      }
+      if (inFlight) receipt.uncertainAction = inFlight;
+      receipt.error = error.rateLimit ? formatRateLimit(error.rateLimit) : error.message;
+      halted = error instanceof QueryError;
+    }
+  }
+  process.stdout.write(`${JSON.stringify({ items: receipts }, null, 2)}\n`);
+  return receipts.every((receipt) => receipt.status === "ok") ? 0 : EXIT.queryFailed;
+}
+
 async function main(argv, env) {
   const options = await parse(argv);
   if (options === null) {
@@ -180,6 +363,11 @@ async function main(argv, env) {
   const github = createGitHub(client);
 
   try {
+    if (options.batch) return await runBatch(client, options);
+    if (options.edits) {
+      const changed = await patchBody(client, options.pr, options.edits);
+      process.stdout.write(`${changed ? "updated" : "unchanged"}: https://github.com/${options.pr.owner}/${options.pr.repo}/pull/${options.pr.number}\n`);
+    }
     if (options.replyId) {
       const comment = await replyToThread(client, options.replyId, body);
       process.stdout.write(`replied: ${options.replyId} -> ${comment.url ?? comment.id}\n`);

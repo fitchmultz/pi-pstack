@@ -1,6 +1,6 @@
 ---
 name: watch-pr
-description: "Wait for a GitHub PR's checks, reviews, or merge readiness with one background watcher, not a hand-written loop."
+description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch workflow runs (watch-run)."
 ---
 
 # Watch a pull request
@@ -22,7 +22,8 @@ Start `scripts/watch-pr.mjs` from this skill's directory with `background_comman
 - Name the pull request by URL, or by number with `--repo OWNER/NAME`. A number without `--repo` refers to the `origin` remote of the current directory.
 - `--timeout SECONDS` ends the watch after that time. The default is 3600. `0` waits without limit.
 - `--interval SECONDS` is the time between ordinary polls. The default is 60 and the minimum is 30 (lower positive values are clamped to 30 without error to protect GitHub API rate limits).
-- `--once` prints the verdict for the current state and exits. Run it with `bash` to look without waiting.
+- `--once` prints the verdict for the current state and exits. Pass multiple PR numbers or URLs to print one summary line per PR in input order. The exit code is the highest verdict code, or `0` when each PR is `READY` or `MERGED`. Background polling still accepts one PR only.
+- `--once --json` prints one verdict object, or an array for multiple PRs. It includes the verdict and exit code, head commit, checks, expected checks, reviewers, threads, PR comments, and merge state when available.
 - `--sha SHA`, full or short, evaluates nothing until GitHub reports that commit as the head. Pass `--sha $(git rev-parse HEAD)` right after `git push`: GitHub can answer the first read with the previous head, and without `--sha` the watcher would judge that older commit's checks and threads. The wait shares the watch's `--timeout` and `--interval`; `--once` reports it without waiting.
 - `--required-checks-only` treats non-required, non-reviewer checks as optional when `pending` (including `waiting`, `queued`, `in_progress`) or `cancelled`, so manual-approval or non-blocking jobs do not block readiness once required checks and reviewers are green. Explicit failures (`failure`, `timed_out`, `action_required`, etc.) still block with exit 4. Required status checks from branch protection/rulesets and configured reviewer checks are never ignored. Fail-closed: if branch protection and rulesets declare no required status checks for the base branch, the watcher reports `UNKNOWN` (exit 9).
 - Without `background_command`, run the watcher with `bash` and a `--timeout` below the `bash` time limit.
@@ -90,9 +91,30 @@ node SKILL_DIRECTORY/scripts/pr-threads.mjs --repo OWNER/REPO --reply PRRT_... -
 
 # Minimize an addressed PR conversation comment (e.g. an attributed review flag) as resolved
 node SKILL_DIRECTORY/scripts/pr-threads.mjs --repo OWNER/REPO --resolve IC_...
+
+# Apply an ordered batch of replies and resolutions
+node SKILL_DIRECTORY/scripts/pr-threads.mjs --pr 123 --repo OWNER/REPO --batch replies.json
+
+# Change only the named anchors in the current PR description
+node SKILL_DIRECTORY/scripts/pr-threads.mjs https://github.com/OWNER/REPO/pull/123 --patch-body edits.json
 ```
 
-Exit codes for `pr-threads.mjs`: `0` success, `7` GitHub query failed, `64` usage or configuration error.
+`--batch` reads an array or `{"items":[...]}`. Use `-` to read JSON from stdin. Each item has an `id` and at least one action:
+
+```json
+[
+  {"id":"PRRT_example","bodyFile":"reply.md","resolve":true,"expectedLatestCommentId":"PRRC_inspected"},
+  {"id":"IC_example","resolve":true}
+]
+```
+
+Use `body` for inline reply text or `bodyFile` for a UTF-8 file relative to the current directory. To resolve an inline thread with replies, copy `latestComment.id` from `--list --json` into `expectedLatestCommentId`. Without that ID, only a thread with no replies can be resolved. The helper checks again after posting a reply and skips resolution if another reply arrived. GitHub does not provide an atomic check-and-resolve operation.
+
+The JSON receipt lists each item in order. `blocked` means the helper skipped the item. `uncertain` names an action that GitHub did not confirm. `partial` includes the posted `reply` and `resolved: false` when resolution was skipped or could not be confirmed. For a partial item, inspect the thread and resolve it separately if needed. Do not post the reply again. If a GitHub request fails, later items are `notAttempted`.
+
+`--patch-body` reads an array of `{"oldText":"exact anchor","newText":"replacement"}` edits from a file or stdin (`-`). Each edit includes the changes from earlier edits. An absent or repeated anchor aborts the entire update. Set `"all":true` to replace every non-overlapping match for that anchor.
+
+Exit codes for `pr-threads.mjs`: `0` success, `7` GitHub request failed or a batch item could not be completed, `64` invalid arguments, patch, or configuration.
 
 ## Watch a workflow run (`watch-run.mjs`)
 

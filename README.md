@@ -62,6 +62,8 @@ The last output is a verdict of at most 20 lines and 2048 bytes: `READY`, `MERGE
 
 `watch-pr.json` in the Pi agent directory selects the GitHub CLI and the required reviewers for each owner or repository. Start from [the example](skills/watch-pr/config.example.json). Without the file, the watcher runs `gh` and requires no reviewer.
 
+For a one-time status check, use `watch-pr.mjs --once` with one or more PRs and add `--json` for structured output. Use `pr-threads.mjs --batch` for ordered replies and resolutions, or `--patch-body` to replace exact anchors in the current PR description. See [the review-thread commands](skills/watch-pr/SKILL.md#manage-review-threads-and-pr-comments-pr-threadsmjs) for the input formats.
+
 ## Waiting on a workflow run
 
 `skills/watch-pr/scripts/watch-run.mjs` watches a GitHub Actions run. It exits `6` with `BLOCKED: deployment approval required` for the run's own gate, or `BLOCKED: concurrency is held by a run awaiting deployment approval` if another run holds the concurrency slot. The bounded verdict (20 lines, 2048 bytes) names the environment and whether the current GitHub account can approve. For a concurrency blocker, it also shows the holding run's URL and commit. Automatic wait timers and concurrency waits behind running jobs continue polling.
