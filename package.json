@@ -1,5 +1,5 @@
 {
-  "name": "@fitch/pi-pstack",
+  "name": "@fitchmultz/pi-pstack",
   "version": "0.15.46",
   "private": true,
   "description": "Pi package adapter for Cursor pstack skills, playbooks, principles, and subagent profiles with automated upstream drift notifications.",
@@ -64,7 +64,7 @@
     }
   },
   "engines": {
-    "node": "^24.22.3 || >=26.13.1"
+    "node": ">=24.22.3 <25 || >=26.13.1"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.8.0"
