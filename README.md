@@ -14,7 +14,7 @@ Pi package adapter for [Cursor's `pstack`](https://github.com/cursor/plugins/tre
 
 ## Install
 
-Requires Node `^24.22.3 || >=26.13.1`, including the [November 2026 security fixes](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases). CI uses the latest Node 24 patch.
+Requires Node `>=24.22.3 <25 || >=26.13.1`, including the [November 2026 security fixes](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases). CI uses the latest Node 24 patch.
 
 ```bash
 pi install git:github.com/fitchmultz/pi-pstack
