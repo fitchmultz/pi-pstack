@@ -1,11 +1,10 @@
 import { execFile } from "node:child_process";
 import { promisify } from "node:util";
+import { DEFAULT_REQUEST_TIMEOUT_MS } from "./gh-client.mjs";
 
 const exec = promisify(execFile);
 
 export class DepotError extends Error {}
-const DEPOT_TIMEOUT_MS = 60_000;
-const DEPOT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 
 /** Depot emits both workflow IDs and run IDs under the /workflows/ dashboard path. */
 export function parseDepotUrl(value) {
@@ -21,11 +20,11 @@ export function parseDepotUrl(value) {
   return { url: url.href, org, id, jobId, attemptId };
 }
 
-export async function depotJson(org, args, { timeoutMs = DEPOT_TIMEOUT_MS, maxBuffer = DEPOT_MAX_BUFFER_BYTES } = {}) {
+export async function depotJson(org, args, { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = {}) {
   const argv = ["ci", ...args, "--org", org, "--output", "json"];
   let stdout;
   try {
-    ({ stdout } = await exec("depot", argv, { timeout: timeoutMs, maxBuffer }));
+    ({ stdout } = await exec("depot", argv, { timeout: timeoutMs }));
   } catch (error) {
     const detail = error.killed || error.signal === "SIGTERM" || error.code === "ETIMEDOUT"
       ? `timed out after ${timeoutMs} ms` : error.stderr?.trim() || error.message;

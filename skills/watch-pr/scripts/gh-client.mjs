@@ -21,13 +21,17 @@ export const MAX_QUERY_FAILURES = 5;
 /** Default and mandatory minimum polling interval (seconds) for GitHub API watchers. */
 export const DEFAULT_INTERVAL_SECONDS = 60;
 export const MIN_INTERVAL_SECONDS = 30;
-export const DEFAULT_CLI_TIMEOUT_MS = 60_000;
+/**
+ * Per-request timeout (30s), shared with `gh` and `depot` subprocesses because
+ * both CLIs leave Go `http.Client.Timeout` unset (`cli/go-gh` `pkg/api/http_client.go:129`,
+ * `depot/cli` `pkg/api/api.go:173` + `pkg/api/dialer.go:25-27,47` 30s `DefaultHTTPDialer`).
+ */
+export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 export const RULESETS_PLAN_LIMIT = /upgrade to github pro|make this repository public/i;
 const HEARTBEAT_SECONDS = 300;
 /** Bounded in-memory ETag cache size per client instance (protects long-running watchers). */
 const MAX_ETAG_CACHE_ENTRIES = 128;
 const DEFAULT_API_BASE_URL = "https://api.github.com";
-const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 const MAX_REDIRECTS = 5;
 const USER_AGENT = "pi-pstack-watch-pr";
 const GITHUB_API_VERSION = "2022-11-28";
@@ -397,7 +401,7 @@ export function createGhClient(executable, {
   apiBaseUrl,
   agent: providedAgent,
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
-  cliTimeoutMs = DEFAULT_CLI_TIMEOUT_MS,
+  cliTimeoutMs = timeoutMs,
 } = {}) {
   const baseUrl = new URL(apiBaseUrl ?? DEFAULT_API_BASE_URL);
   const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;

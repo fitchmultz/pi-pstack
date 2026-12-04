@@ -448,7 +448,7 @@ test("required status checks that were never reported keep the pull request from
   assert.equal(unapproved.lines.at(-1), "merge: MERGEABLE; GitHub merge state BLOCKED; review decision REVIEW_REQUIRED");
 });
 
-test("an expected PR workflow becomes unknown at 300 seconds, but an unreported required check keeps waiting", () => {
+test("delayed PR workflows and unreported required checks keep waiting up to the watch timeout", () => {
   const missingWorkflow = {
     pullRequest: open(),
     workflows: { "ci.yml": "on: pull_request\njobs: {}" },
@@ -456,26 +456,8 @@ test("an expected PR workflow becomes unknown at 300 seconds, but an unreported 
   };
   const args = ["--interval", "400", "--timeout", "1200"];
   const missing = watch([missingWorkflow], { config: null, args });
-  assert.equal(missing.code, 9, missing.out);
-  assert.match(verdict(missing)[0], /^UNKNOWN: no run of 1 workflow \(ci.yml\) after 300 s$/);
-  assert.equal(missing.sleeps.length, 1);
-  assert.ok(missing.sleeps[0] <= 300_000, JSON.stringify(missing.sleeps));
-
-  const reviewerAndWorkflow = watch([missingWorkflow], {
-    config: { "*": { reviewers: [{ name: "Review bot", check: "Review bot", timeoutSeconds: 450 }] } },
-    args: ["--interval", "500"],
-  });
-  assert.equal(reviewerAndWorkflow.code, 9, reviewerAndWorkflow.out);
-  assert.match(verdict(reviewerAndWorkflow)[0], /^UNKNOWN: no run of 1 workflow \(ci.yml\) after 450 s; Review bot: no review/);
-  assert.equal(reviewerAndWorkflow.sleeps.length, 1);
-  assert.ok(reviewerAndWorkflow.sleeps[0] <= 450_000, JSON.stringify(reviewerAndWorkflow.sleeps));
-
-  const pending = watch([
-    { ...missingWorkflow, checkRuns: [check("lint", null)] }, missingWorkflow,
-  ], { config: null, args });
-  assert.equal(pending.code, 9, pending.out);
-  assert.match(verdict(pending)[0], /^UNKNOWN: no run of 1 workflow \(ci.yml\) after 400 s$/);
-  assert.deepEqual(pending.sleeps, [400_000]);
+  assert.equal(missing.code, 5, missing.out);
+  assert.equal(verdict(missing)[0], "BLOCKED: timed out after 1200 s; waiting for: no run of 1 workflow (ci.yml)");
 
   const required = {
     ...missingWorkflow,
@@ -483,7 +465,8 @@ test("an expected PR workflow becomes unknown at 300 seconds, but an unreported 
   };
   const waiting = watch([required], { config: null, args });
   assert.equal(waiting.code, 5, waiting.out);
-  assert.equal(verdict(waiting)[0], "BLOCKED: timed out after 1200 s; waiting for: 1 required check not reported (TARS review)");
+  assert.equal(verdict(waiting)[0],
+    "BLOCKED: timed out after 1200 s; waiting for: no run of 1 workflow (ci.yml); 1 required check not reported (TARS review)");
   const late = watch([required, required, {
     ...required, runs: [ciRun("pull_request")], checkRuns: [...required.checkRuns, check("TARS review", "success")],
   }], { config: null, args });
@@ -1931,20 +1914,6 @@ test("check reviewers cap a missing or stuck check without waiving GitHub-requir
   });
   assert.equal(untimed.code, 5, untimed.out);
   assert.match(verdict(untimed)[0], /timed out after 60 s; waiting for: TARS review: not started/);
-});
-
-test("a timed-out check reviewer does not keep a missing workflow waiting indefinitely", () => {
-  const name = "TARS review";
-  const watched = watch([{
-    pullRequest: open(),
-    workflows: { "ci.yml": "on: pull_request\njobs: {}" },
-    checkRuns: [check("lint", "success"), check(name, null)],
-  }], {
-    config: { "*": { reviewers: [{ name, check: name, timeoutSeconds: 45 }] } },
-    args: ["--interval", "400", "--timeout", "800"],
-  });
-  assert.equal(watched.code, 9, watched.out);
-  assert.match(verdict(watched)[0], /^UNKNOWN: no run of 1 workflow \(ci.yml\) after 300 s; TARS review: no review/);
 });
 
 test("Greptile's excluded-author notice satisfies review and does not block pr-threads", () => {
