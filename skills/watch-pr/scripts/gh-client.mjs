@@ -21,6 +21,9 @@ export const MAX_QUERY_FAILURES = 5;
 /** Default and mandatory minimum polling interval (seconds) for GitHub API watchers. */
 export const DEFAULT_INTERVAL_SECONDS = 60;
 export const MIN_INTERVAL_SECONDS = 30;
+export const DEFAULT_CLI_TIMEOUT_MS = 60_000;
+export const RULESETS_PLAN_LIMIT = /upgrade to github pro|make this repository public/i;
+const HEARTBEAT_SECONDS = 300;
 /** Bounded in-memory ETag cache size per client instance (protects long-running watchers). */
 const MAX_ETAG_CACHE_ENTRIES = 128;
 const DEFAULT_API_BASE_URL = "https://api.github.com";
@@ -31,6 +34,18 @@ const GITHUB_API_VERSION = "2022-11-28";
 
 /** Clamps any positive polling interval below the mandatory minimum up to `MIN_INTERVAL_SECONDS`. */
 export const clampInterval = (seconds) => Math.max(MIN_INTERVAL_SECONDS, seconds);
+
+export function createProgressLogger(log, elapsed) {
+  let progress, lastProgressAt;
+  return (line) => {
+    const now = elapsed();
+    if (line !== progress) log(line);
+    else if (now - lastProgressAt >= HEARTBEAT_SECONDS) log(`${line} (${Math.floor(now)} s elapsed)`);
+    else return;
+    progress = line;
+    lastProgressAt = now;
+  };
+}
 
 /** A GitHub API or CLI request that failed. `retryable` is false when repeating it cannot help. */
 export class QueryError extends Error {
@@ -374,6 +389,7 @@ function formatSamlMessage(sso, fallback) {
  *   apiBaseUrl?: string,
  *   agent?: import("node:https").Agent | import("node:http").Agent,
  *   timeoutMs?: number,
+ *   cliTimeoutMs?: number,
  * }} [options]
  */
 export function createGhClient(executable, {
@@ -381,6 +397,7 @@ export function createGhClient(executable, {
   apiBaseUrl,
   agent: providedAgent,
   timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
+  cliTimeoutMs = DEFAULT_CLI_TIMEOUT_MS,
 } = {}) {
   const baseUrl = new URL(apiBaseUrl ?? DEFAULT_API_BASE_URL);
   const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;
@@ -414,22 +431,24 @@ export function createGhClient(executable, {
     etagCache.set(key, entry);
   }
 
-  function run(args, { input } = {}) {
+  function run(args, { input, retryable = true } = {}) {
     return new Promise((resolve, reject) => {
       const child = spawn(executable, args, {
         stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
         env: sanitizedEnv(env),
+        signal: AbortSignal.timeout(cliTimeoutMs),
       });
       let stdout = "";
       let stderr = "";
       child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
       child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
-      child.on("error", (error) => reject(new QueryError(
-        `cannot run GitHub CLI "${executable}": ${error.message}`, { retryable: false })));
+      child.on("error", (error) => reject(error.name === "AbortError"
+        ? new QueryError(`GitHub CLI "${executable}" timed out after ${cliTimeoutMs} ms`, { retryable })
+        : new QueryError(`cannot run GitHub CLI "${executable}": ${error.message}`, { retryable: false })));
       if (child.stdin) {
         // If the CLI exits early, report its exit status and error output.
         child.stdin.on("error", (error) => {
-          if (error.code !== "EPIPE") reject(new QueryError(`cannot write to "${executable}": ${error.message}`));
+          if (error.code !== "EPIPE") reject(new QueryError(`cannot write to "${executable}": ${error.message}`, { retryable }));
         });
         child.stdin.end(input);
       }
@@ -610,11 +629,12 @@ export function createGhClient(executable, {
     const detail = firstLine(
       graphqlErrors[0]?.message || response.body?.message || response.rawBody,
     );
-    const retryable = !graphqlErrors.some((error) =>
-      ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
+    const planLimit = response.status === 403 && RULESETS_PLAN_LIMIT.test(detail);
+    const retryable = !planLimit &&
+      !graphqlErrors.some((error) => ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
     return new QueryError(
       `GitHub API ${label} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
-      { retryable, rateLimit: retryable ? rateLimit : undefined, status: response.status },
+      { retryable, rateLimit: retryable || planLimit ? rateLimit : undefined, status: response.status },
     );
   }
 
@@ -786,7 +806,7 @@ export function createGhClient(executable, {
     const requestArgs = cached
       ? [...args, "-H", `If-None-Match: ${cached.etag}`, "--include", "--jq", "."]
       : [...args, "--include", "--jq", "."];
-    const { code, stdout, stderr } = await run(requestArgs, { input });
+    const { code, stdout, stderr } = await run(requestArgs, { input, retryable: allowAuthRetry });
     const pages = responsePages(stdout);
     // `gh api --include --jq .` exits 0 or 1 with an empty body on HTTP 304.
     if (cached && pages.length === 1 && pages[0].status === 304) {
@@ -809,7 +829,7 @@ export function createGhClient(executable, {
           sso,
         });
       }
-      const detail = firstLine(stderr);
+      const detail = firstLine(stderr) || firstLine(response?.body?.message);
       const isAuthError = code === 4 || response?.status === 401;
       if (isAuthError) {
         if (allowAuthRetry) etagCache.clear();
@@ -818,14 +838,16 @@ export function createGhClient(executable, {
           { retryable: allowAuthRetry, status: response?.status ?? 401, authError: true },
         );
       }
-      const rateLimit = response && rateLimitOf(response, graphqlErrors);
-      const retryable = !graphqlErrors.some((error) =>
-        ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
-      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} exited ${code}${detail ? `: ${detail}` : ""}`,
-        { retryable, rateLimit: retryable ? rateLimit : undefined, status: response?.status });
+      const rateLimit = allowAuthRetry && response ? rateLimitOf(response, graphqlErrors) : undefined;
+      const planLimit = response?.status === 403 && RULESETS_PLAN_LIMIT.test(response.body?.message ?? detail);
+      const retryable = allowAuthRetry && !planLimit &&
+        !graphqlErrors.some((error) => ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
+      const message = planLimit ? firstLine(response.body?.message) || detail : detail;
+      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} exited ${code}${message ? `: ${message}` : ""}`,
+        { retryable, rateLimit: retryable || planLimit ? rateLimit : undefined, status: response?.status });
     }
     if (!pages.length || pages.some((page) => page.body === undefined)) {
-      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} did not return JSON`);
+      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} did not return JSON`, { retryable: allowAuthRetry });
     }
     const paginate = args.includes("--paginate");
     const value = paginate ? pages.map((page) => page.body) : pages[0].body;
@@ -852,6 +874,27 @@ export function createGhClient(executable, {
     return json(args, { cacheKey: `${paginate ? "P" : "S"}:${path}` });
   }
 
+  /** REST read of a plain-text response, such as a workflow job or step log. */
+  async function text(path) {
+    if (!plainGh && (await ensureTransport()) === "https") {
+      const url = new URL(path.replace(/^\/+/, ""), baseHref);
+      return withHttpsAuth(async (token) => {
+        const response = await requestOnce(url, { token });
+        if (response.status !== 200) throw classifyHttpsFailure(response, { label: path });
+        return response.rawBody;
+      });
+    }
+    const { code, stdout, stderr } = await run(["api", "--allow-escape-sequences", path]);
+    if (code !== 0) {
+      const message = `${executable} api ${path}: ${firstLine(stderr) || `exit ${code}`}`;
+      if (code === 4) throw new QueryError(message, { retryable: true, status: 401, authError: true });
+      const httpStatus = /\(HTTP (\d{3})\)/.exec(stderr)?.[1];
+      const status = httpStatus === undefined ? undefined : Number(httpStatus);
+      throw new QueryError(message, { status, retryable: ![401, 403, 404, 410, 422].includes(status) });
+    }
+    return stdout;
+  }
+
   /** GraphQL query or mutation. Mutations always use the CLI path and never retry. */
   async function graphql(query, variables = {}, { paginate = false, cliOnly = false } = {}) {
     const mutation = cliOnly || isGraphqlMutation(query);
@@ -873,5 +916,5 @@ export function createGhClient(executable, {
     ownedAgent = null;
   }
 
-  return { executable, run, json, rest, graphql, close };
+  return { executable, run, json, rest, text, graphql, close };
 }

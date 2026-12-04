@@ -4,7 +4,13 @@
 import { basename } from "node:path";
 import { login } from "./gh-client.mjs";
 import { DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS } from "./repo-config.mjs";
-import { actionableThreads, formatVerdictComment, formatVerdictThread, unaddressedIssueComments } from "./threads.mjs";
+import {
+  GREPTILE_STATUS_MARKER,
+  actionableThreads,
+  formatVerdictComment,
+  formatVerdictThread,
+  unaddressedIssueComments,
+} from "./threads.mjs";
 import { classifyWorkflow } from "./triggers.mjs";
 
 /**
@@ -16,6 +22,7 @@ export const BLOCK_LINES = 20;
 export const BLOCK_BYTES = 2048;
 /** Characters of a review thread's first comment shown in the block. */
 const THREAD_EXCERPT = 200;
+export const DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS = 300;
 
 export const EXIT = {
   ready: 0,
@@ -56,7 +63,7 @@ export function matchesReviewerCheckName(check, ruleCheck, baseRef = null) {
 
 /**
  * Partitions checks into active buckets and `ignored` (non-required checks that
- * are `pending` or `cancelled` when `--required-checks-only` or `optionalChecks` applies).
+ * are optional or cancelled reviewer checks superseded after a base change).
  *
  * Fail-closed rules:
  * - Required status checks from branch protection/rulesets and configured
@@ -80,8 +87,15 @@ export function partitionChecks(checks, {
   for (const check of checks) {
     const isProtected = matchesCheckName(check, protectedSet);
     const isOptional = !isProtected && (allowAllNonRequired || matchesCheckName(check, optionalSet));
-    const isIgnorableState = check.state === "pending" || (check.state === "failed" && check.detail === "cancelled");
-    if (isOptional && isIgnorableState) {
+    const isCancelled = check.state === "failed" && check.detail === "cancelled";
+    const oldBase = !isProtected && isCancelled ? /^(.*) \((\S+)\)$/.exec(check.name) : null;
+    const superseded = oldBase && oldBase[2] !== baseRef && reviewerChecks.some((ruleCheck) =>
+      matchesReviewerCheckName({ ...check, name: oldBase[1] }, ruleCheck) &&
+      checks.some((active) => matchesReviewerCheckName(active, ruleCheck, baseRef) &&
+        typeof active.id === "number" && typeof check.id === "number" && active.id > check.id &&
+        ((!check.workflow && !active.workflow && Boolean(check.app) && active.app === check.app) ||
+          (Boolean(check.workflow) && active.workflow === check.workflow && check.suite !== active.suite))));
+    if (superseded || (isOptional && (check.state === "pending" || isCancelled))) {
       buckets.ignored.push(check);
     } else if (check.state === "passed") {
       buckets.passed.push(check);
@@ -123,11 +137,13 @@ export function expectedChecks({ files, baseRef, runs, required, checks }) {
   return expected;
 }
 
-function missingText({ missingWorkflows, missingRequired }, { requiredChecksOnly = false } = {}) {
+function missingWorkflowText(missingWorkflows) {
+  return `no run of ${plural(missingWorkflows.length, "workflow")} (${some(missingWorkflows)})`;
+}
+
+function missingText({ missingWorkflows, missingRequired }, { skipWorkflows = false } = {}) {
   const parts = [];
-  if (!requiredChecksOnly && missingWorkflows.length) {
-    parts.push(`no run of ${plural(missingWorkflows.length, "workflow")} (${some(missingWorkflows)})`);
-  }
+  if (!skipWorkflows && missingWorkflows.length) parts.push(missingWorkflowText(missingWorkflows));
   if (missingRequired.length) parts.push(`${plural(missingRequired.length, "required check")} not reported (${some(missingRequired)})`);
   return parts.join("; ");
 }
@@ -138,50 +154,59 @@ function missingText({ missingWorkflows, missingRequired }, { requiredChecksOnly
  * `passed` is a sign-off on this commit. `pending` can still change without a
  * new push. `rejected` cannot. `unknown` means the rule could not be evaluated.
  *
- * @returns {{ name: string, state: "passed" | "pending" | "rejected" | "unknown", text: string, link?: string | null }[]}
+ * @returns {{ name: string, state: "passed" | "pending" | "rejected" | "unknown", text: string,
+ *   link?: string | null, timeoutSeconds?: number, timedOut?: boolean, elapsedSeconds?: number }[]}
  */
 export function reviewerStates(rules, { head, baseRef = null, checks, texts, elapsedOnHead = 0, isDraft = false }) {
+  function pendingOrTimedOut(rule, pendingReason) {
+    const { name, timeoutSeconds = rule.check === undefined ? DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS : undefined } = rule;
+    if (timeoutSeconds !== undefined && !isDraft && elapsedOnHead >= timeoutSeconds) {
+      const waited = Math.floor(elapsedOnHead);
+      return {
+        name,
+        state: "unknown",
+        text: `no review on ${short(head)} after ${waited} s (timeout ${timeoutSeconds} s; ${pendingReason})`,
+        timedOut: true,
+        elapsedSeconds: waited,
+        timeoutSeconds,
+      };
+    }
+    return { name, state: "pending", text: pendingReason, ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}) };
+  }
+
   return rules.map((rule) => {
     if (rule.check !== undefined) {
       const matching = checks.filter((check) => matchesReviewerCheckName(check, rule.check, baseRef));
       const on = `on ${short(head)}`;
-      if (matching.length === 0) return { name: rule.name, state: "pending", text: `not started ${on}` };
+      if (matching.length === 0) return pendingOrTimedOut(rule, `not started ${on}`);
       const failed = matching.find((check) => check.state === "failed");
       if (failed) return { name: rule.name, state: "rejected", text: `${failed.detail} ${on}`, link: failed.link || null };
-      if (matching.some((check) => check.state === "pending")) return { name: rule.name, state: "pending", text: `running ${on}` };
+      if (matching.some((check) => check.state === "pending")) return pendingOrTimedOut(rule, `running ${on}`);
       const skipped = matching.find((check) => check.state === "skipped");
       if (skipped) return { name: rule.name, state: "rejected", text: `${skipped.detail} ${on}, not a sign-off`, link: skipped.link || null };
       return { name: rule.name, state: "passed", text: `passed ${on}` };
     }
-    const timeoutSeconds = rule.timeoutSeconds ?? DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS;
-    const pendingOrTimedOut = (pendingReason) => {
-      if (!isDraft && elapsedOnHead >= timeoutSeconds) {
-        const waited = Math.floor(elapsedOnHead);
-        return {
-          name: rule.name,
-          state: "unknown",
-          text: `no review on ${short(head)} after ${waited} s (timeout ${timeoutSeconds} s; ${pendingReason})`,
-          timedOut: true,
-          elapsedSeconds: waited,
-          timeoutSeconds,
-        };
-      }
-      return { name: rule.name, state: "pending", text: pendingReason, timeoutSeconds };
-    };
     for (const text of texts) {
       if (text.author !== login(rule.author)) continue;
+      const isStatus = GREPTILE_STATUS_MARKER.test(text.body);
+      if (isStatus && /\bexcluded authors list\b/i.test(text.body)) {
+        return { name: rule.name, state: "passed", text: "skipped (excluded author)" };
+      }
       const verdict = rule.verdict.exec(text.body)?.[1];
-      if (verdict === undefined) continue;
+      if (verdict === undefined) {
+        if (isStatus) return pendingOrTimedOut(rule, "review in progress");
+        continue;
+      }
       const commit = rule.commit.exec(text.body)?.[1] ?? text.commit;
       if (!commit) return { name: rule.name, state: "unknown", text: `${verdict}, but its text does not name a commit` };
       if (commit.length < 7 || !head.startsWith(commit)) {
-        return pendingOrTimedOut(`${verdict} on ${short(commit)}, not on this commit`);
+        return pendingOrTimedOut(rule, `${verdict} on ${short(commit)}, not on this commit`);
       }
       return verdict === rule.pass
         ? { name: rule.name, state: "passed", text: `${verdict} on ${short(head)}` }
         : { name: rule.name, state: "rejected", text: `${verdict} on ${short(head)} (needs ${rule.pass})`, link: text.link || null };
     }
-    return pendingOrTimedOut("no review found");
+    return pendingOrTimedOut(rule, "no review found");
   });
 }
 
@@ -202,7 +227,8 @@ const blocked = (exitCode, reason) => ({ kind: "blocked", exitCode, reason });
  * evidence then means "too early", not "unknown": GitHub creates workflow runs
  * a few seconds after a push.
  *
- * @returns {{ kind: "merged" | "ready" | "blocked" | "unknown" | "waiting", exitCode?: number, reason?: string, waiting?: string[] }}
+ * @returns {{ kind: "merged" | "ready" | "blocked" | "unknown" | "waiting", exitCode?: number,
+ *   reason?: string, waiting?: string[], onlyTimedWaits?: boolean, capMissingWorkflows?: boolean }}
  */
 export function assess({
   facts,
@@ -213,9 +239,11 @@ export function assess({
   reviewers,
   mergeWithoutApproval,
   reviewerChecks = [],
+  reviewerRules = [],
   optionalChecks = [],
   textReviewerRules = [],
   requiredChecksOnly = false,
+  elapsedOnHead = 0,
 }, { firstLook }) {
   if (facts.state === "MERGED") return { kind: "merged", exitCode: EXIT.ready };
   if (facts.state === "CLOSED") return blocked(EXIT.mergeGate, "pull request is closed without a merge");
@@ -301,10 +329,29 @@ export function assess({
   }
 
   const waiting = [];
-  if (buckets.pending.length) waiting.push(`${plural(buckets.pending.length, "check")} pending`);
-  const missing = missingText(expected, { requiredChecksOnly: enforceRequiredOnly });
+  const matchingReviewers = (check) => reviewerRules.flatMap((rule, index) =>
+    rule.check !== undefined && matchesReviewerCheckName(check, rule.check, facts.baseRef) ? [reviewers[index]] : []);
+  // An expired reviewer settles the wait, but its unknown verdict still prevents READY.
+  const allTimedOut = (matching) => matching.length > 0 && matching.every((reviewer) => reviewer.timedOut === true);
+  let pending = 0;
+  let uncappedCheck = false;
+  for (const check of buckets.pending) {
+    const matching = matchingReviewers(check);
+    if (allTimedOut(matching)) continue;
+    pending++;
+    uncappedCheck ||= !matching.length || matching.some((reviewer) => reviewer.timeoutSeconds === undefined);
+  }
+  if (pending) waiting.push(`${plural(pending, "check")} pending`);
+  const activeMissingRequired = expected.missingRequired.filter((name) =>
+    !allTimedOut(matchingReviewers({ name, workflow: null })));
+  const missingWorkflowsCanTimeOut = !enforceRequiredOnly && expected.missingWorkflows.length > 0 &&
+    pending === 0 && !facts.isDraft;
+  const missingWorkflowsTimedOut = missingWorkflowsCanTimeOut && elapsedOnHead >= DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS;
+  const missing = missingText({ ...expected, missingRequired: activeMissingRequired },
+    { skipWorkflows: enforceRequiredOnly || missingWorkflowsTimedOut });
   if (missing) waiting.push(missing);
-  if (facts.mergeable === "UNKNOWN" || facts.mergeState === "UNKNOWN") waiting.push("GitHub is still computing mergeability");
+  const mergeabilityUnknown = facts.mergeable === "UNKNOWN" || facts.mergeState === "UNKNOWN";
+  if (mergeabilityUnknown) waiting.push("GitHub is still computing mergeability");
   if (!facts.isDraft) {
     for (const reviewer of reviewers) if (reviewer.state === "pending") waiting.push(`${reviewer.name}: ${reviewer.text}`);
   }
@@ -313,7 +360,18 @@ export function assess({
     const qSha = facts.mergeQueue.headCommit ? ` on ${short(facts.mergeQueue.headCommit)}` : "";
     waiting.push(`merge queue (${pos}${facts.mergeQueue.state ?? "queued"}${qSha})`);
   }
-  if (waiting.length) return { kind: "waiting", waiting };
+  if (waiting.length) {
+    const onlyTimedWaits = !facts.isDraft && !uncappedCheck && activeMissingRequired.every((name) =>
+      matchingReviewers({ name, workflow: null }).some((reviewer) => reviewer.timeoutSeconds !== undefined)) &&
+      !mergeabilityUnknown && !facts.mergeQueue &&
+      reviewers.every((reviewer) => reviewer.state !== "pending" || reviewer.timeoutSeconds !== undefined);
+    return {
+      kind: "waiting",
+      waiting,
+      onlyTimedWaits,
+      capMissingWorkflows: onlyTimedWaits && missingWorkflowsCanTimeOut && !missingWorkflowsTimedOut,
+    };
+  }
   if (firstLook && absent.length) return { kind: "waiting", waiting: ["checks may not have registered yet"] };
 
   if (facts.isDraft) return blocked(EXIT.mergeGate, "pull request is a draft");
@@ -322,6 +380,7 @@ export function assess({
     return blocked(EXIT.mergeGate, "GitHub requires an approving review");
   }
   const unknown = [
+    ...(missingWorkflowsTimedOut ? [`${missingWorkflowText(expected.missingWorkflows)} after ${Math.floor(elapsedOnHead)} s`] : []),
     ...(!enforceRequiredOnly ? expected.unreadable.map((name) => `cannot read the triggers of ${name}`) : []),
     ...absent,
     ...reviewers.filter((reviewer) => reviewer.state === "unknown").map((reviewer) => `${reviewer.name}: ${reviewer.text}`),
@@ -349,7 +408,7 @@ function expectedLine(expected, { requiredChecksOnly = false } = {}) {
     return "expected checks: none declared (required by --required-checks-only)";
   }
   const enforceRequiredOnly = requiredChecksOnly && expected.required.length > 0;
-  const missing = missingText(expected, { requiredChecksOnly: enforceRequiredOnly });
+  const missing = missingText(expected, { skipWorkflows: enforceRequiredOnly });
   if (missing) return `expected checks: not registered: ${missing}`;
   if (enforceRequiredOnly) {
     return `expected checks: all required present (${plural(expected.required.length, "required check")}; --required-checks-only)`;
