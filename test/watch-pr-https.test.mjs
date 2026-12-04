@@ -207,6 +207,72 @@ test("direct node:https resolves token once with sanitized env, sends GitHub hea
   }
 });
 
+test("text logs follow GitHub's signed redirect without forwarding the token", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "github-text-log-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cert = createTestCert(dir);
+  const stateFile = join(dir, "state.json");
+  const logFile = join(dir, "cli.ndjson");
+  writeFileSync(stateFile, JSON.stringify({ tokens: [{ token: "test-token" }] }));
+  const executable = writeFakeGh(dir, "gh-logs", { stateFile, logFile });
+  const plainText = "first line\n\u001b[31mfailed log line\u001b[0m\n";
+  const storage = await startHttpsServer(cert, (req, res) => {
+    res.writeHead(200, { "Content-Type": "text/plain" });
+    res.end(plainText);
+  });
+  t.after(() => storage.close());
+  const api = await startHttpsServer(cert, (req, res) => {
+    res.writeHead(302, { Location: `${storage.baseUrl}/log.txt?sig=signed` });
+    res.end();
+  });
+  t.after(() => api.close());
+  const agent = new https.Agent({ ca: cert.cert });
+  const client = createGhClient(executable, { apiBaseUrl: api.baseUrl, agent });
+  t.after(() => { client.close(); agent.destroy(); });
+
+  const path = "repos/acme/app/actions/jobs/42/steps/2/logs";
+  assert.equal(await client.text(path), plainText);
+  assert.equal(api.requests[0].url, `/${path}`);
+  assert.equal(api.requests[0].headers.accept, "application/vnd.github+json");
+  assert.equal(api.requests[0].headers.authorization, "Bearer test-token");
+  assert.equal(storage.requests[0].url, "/log.txt?sig=signed");
+  assert.equal(storage.requests[0].headers.authorization, undefined);
+  assert.deepEqual(readLog(logFile).map(({ argv }) => argv), [["auth", "token", "--hostname", "github.com"]]);
+});
+
+test("HTTPS classifies the private-repo rulesets plan limit without swallowing SSO or rate limits", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "github-rulesets-plan-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const cert = createTestCert(dir);
+  const stateFile = join(dir, "state.json");
+  writeFileSync(stateFile, JSON.stringify({ tokens: [{ token: "plan-token" }] }));
+  const executable = writeFakeGh(dir, "gh-plan", { stateFile, logFile: join(dir, "cli.ndjson") });
+  const message = "Upgrade to GitHub Pro or make this repository public to enable this feature.";
+  const server = await startHttpsServer(cert, (req, res) => {
+    if (!req.url.includes("/rules/branches/")) {
+      sendJson(res, 200, { protection: { required_status_checks: { contexts: ["classic CI"] } } });
+    } else if (req.url.includes("/sso?")) {
+      sendJson(res, 403, { message }, { "X-GitHub-SSO": "required; url=https://github.example/sso" });
+    } else if (req.url.includes("/limit?")) {
+      sendJson(res, 403, { message }, { "Retry-After": "60" });
+    } else {
+      sendJson(res, 403, { message });
+    }
+  });
+  t.after(() => server.close());
+  const agent = new https.Agent({ ca: cert.cert });
+  const client = createGhClient(executable, { apiBaseUrl: server.baseUrl, agent });
+  t.after(() => { client.close(); agent.destroy(); });
+  await assert.rejects(client.rest("repos/acme/app/rules/branches/main?per_page=100"), {
+    name: "QueryError", status: 403, retryable: false, message: /Upgrade to GitHub Pro/,
+  });
+  const github = createGitHub(client);
+  const pr = { owner: "acme", repo: "app" };
+  assert.deepEqual(await github.requiredChecks(pr, "main"), ["classic CI"]);
+  await assert.rejects(github.requiredChecks(pr, "sso"), (error) => error.status === 403 && Boolean(error.sso));
+  await assert.rejects(github.requiredChecks(pr, "limit"), (error) => error.status === 403 && error.rateLimit?.kind === "secondary");
+});
+
 test("HTTPS REST ETag 304 caching, Link pagination, off-origin guard, GraphQL cursor pagination, and GraphQL 200 errors", async (t) => {
   const temp = mkdtempSync(join(tmpdir(), "watch-pr-https-fidelity-"));
   t.after(() => rmSync(temp, { recursive: true, force: true }));

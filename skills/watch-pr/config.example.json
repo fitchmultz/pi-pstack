@@ -1,7 +1,7 @@
 {
-  "*": { "gh": "gh" },
+  "*": { "gh": "gh", "timeoutSeconds": 3600 },
   "my-user": {
-    "reviewers": [{ "name": "Review bot", "check": "Review Bot / review" }]
+    "reviewers": [{ "name": "Review bot", "check": "Review Bot / review", "timeoutSeconds": 600 }]
   },
   "my-company": {
     "gh": "gh-work",

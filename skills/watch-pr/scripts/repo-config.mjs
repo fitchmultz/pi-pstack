@@ -1,5 +1,5 @@
 // Shared repository configuration and GitHub CLI routing for watch-pr tools
-// (`watch-pr.mjs`, `pr-threads.mjs`, and future `watch-run.mjs`).
+// (`watch-pr.mjs`, `pr-threads.mjs`, `pr-logs.mjs`, and `watch-run.mjs`).
 
 import { execFile } from "node:child_process";
 import { readFileSync } from "node:fs";
@@ -10,8 +10,9 @@ export class ConfigError extends Error {}
 
 /** Default per-head stall timeout (10 minutes) for silent text-based reviewer rules. */
 export const DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS = 600;
+export const DEFAULT_WATCH_TIMEOUT_SECONDS = 3600;
 
-const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval", "optionalChecks"]);
+const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval", "optionalChecks", "timeoutSeconds"]);
 const TEXT_REVIEWER_REQUIRED_KEYS = ["author", "commit", "name", "pass", "verdict"];
 const TEXT_REVIEWER_ALLOWED_KEYS = new Set([...TEXT_REVIEWER_REQUIRED_KEYS, "timeoutSeconds"]);
 
@@ -26,6 +27,22 @@ export function configPath(env = process.env) {
 
 function fail(path, message) {
   throw new ConfigError(`${path}: ${message}`);
+}
+
+function parseTimeout(path, where, value) {
+  if (!("timeoutSeconds" in value)) return undefined;
+  if (!Number.isInteger(value.timeoutSeconds) || value.timeoutSeconds <= 0) {
+    fail(path, `${where}.timeoutSeconds must be a positive integer`);
+  }
+  return value.timeoutSeconds;
+}
+
+export function parseSeconds(flag, raw, { zero }, ErrorType) {
+  const seconds = Number(raw);
+  if (!Number.isFinite(seconds) || seconds < 0 || (seconds === 0 && !zero)) {
+    throw new ErrorType(`--${flag} must be a number ${zero ? "of at least 0" : "greater than 0"}`);
+  }
+  return seconds;
 }
 
 function pattern(path, where, value) {
@@ -47,33 +64,25 @@ function reviewer(path, where, value) {
     if (typeof value[key] !== "string" || !value[key]) fail(path, `${where}.${key} must be a non-empty string`);
     return value[key];
   };
-  if (keys === "check,name") return { name: text("name"), check: text("check") };
-  if ("check" in value && "timeoutSeconds" in value) {
-    fail(path, `${where}.timeoutSeconds is only supported on text-based reviewer rules`);
+  if (keys === "check,name" || keys === "check,name,timeoutSeconds") {
+    return { name: text("name"), check: text("check"), timeoutSeconds: parseTimeout(path, where, value) };
   }
   if (
     rawKeys.every((key) => TEXT_REVIEWER_ALLOWED_KEYS.has(key)) &&
     TEXT_REVIEWER_REQUIRED_KEYS.every((key) => key in value)
   ) {
-    let timeoutSeconds = DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS;
-    if ("timeoutSeconds" in value) {
-      if (typeof value.timeoutSeconds !== "number" || !Number.isInteger(value.timeoutSeconds) || value.timeoutSeconds <= 0) {
-        fail(path, `${where}.timeoutSeconds must be a positive integer`);
-      }
-      timeoutSeconds = value.timeoutSeconds;
-    }
     return {
       name: text("name"),
       author: text("author"),
       verdict: pattern(path, `${where}.verdict`, text("verdict")),
       pass: text("pass"),
       commit: pattern(path, `${where}.commit`, text("commit")),
-      timeoutSeconds,
+      timeoutSeconds: parseTimeout(path, where, value) ?? DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS,
     };
   }
   return fail(
     path,
-    `${where} must have the keys name and check, or name, author, verdict, pass and commit (with optional timeoutSeconds)`,
+    `${where} must have the keys name and check, or name, author, verdict, pass and commit; both allow timeoutSeconds`,
   );
 }
 
@@ -82,7 +91,7 @@ function reviewer(path, where, value) {
  *
  * The file is a JSON object. Each key is `*` (every repository), an owner, or
  * `owner/repository`. Each value may hold `gh` (the GitHub CLI executable),
- * `reviewers` (a list of rules), and `mergeWithoutApproval` (true or false).
+ * `reviewers`, `mergeWithoutApproval`, `optionalChecks`, and `timeoutSeconds`.
  * Unknown keys are rejected: a misspelled rule must not be silently dropped.
  */
 export function loadConfig(path) {
@@ -119,6 +128,7 @@ export function loadConfig(path) {
     scopes.set(scope.toLowerCase(), {
       gh: value.gh,
       mergeWithoutApproval: value.mergeWithoutApproval,
+      timeoutSeconds: parseTimeout(path, `"${scope}"`, value),
       optionalChecks: value.optionalChecks ?? [],
       reviewers: (value.reviewers ?? []).map((rule, index) => reviewer(path, `"${scope}".reviewers[${index}]`, rule)),
     });
@@ -127,15 +137,16 @@ export function loadConfig(path) {
 }
 
 /**
- * Settings for one repository. The most specific `gh` and
- * `mergeWithoutApproval` win: repository, then owner, then `*`. Reviewer rules
- * add up across `*`, owner, and repo.
+ * Settings for one repository. The most specific `gh`, `mergeWithoutApproval`,
+ * and `timeoutSeconds` win: repository, then owner, then `*`. Reviewer rules and
+ * optional checks add up across these scopes.
  */
 export function settingsFor(scopes, owner, repo) {
   const matching = ["*", owner, `${owner}/${repo}`].map((scope) => scopes.get(scope.toLowerCase())).filter(Boolean);
   return {
     gh: matching.map((scope) => scope.gh).filter(Boolean).at(-1) ?? null,
     mergeWithoutApproval: matching.map((scope) => scope.mergeWithoutApproval).filter((value) => value !== undefined).at(-1) ?? false,
+    timeoutSeconds: matching.map((scope) => scope.timeoutSeconds).filter((value) => value !== undefined).at(-1) ?? null,
     optionalChecks: [...new Set(matching.flatMap((scope) => scope.optionalChecks ?? []))],
     reviewers: matching.flatMap((scope) => scope.reviewers),
   };
@@ -156,9 +167,9 @@ export function resolveGitHubCli(settings, { env = process.env, settingsPath = c
 }
 
 /** Reads the `origin` remote URL of `cwd`, or returns `""` if unavailable. */
-export function originRemote(cwd = process.cwd()) {
+export function originRemote(cwd = process.cwd(), { timeoutMs = 10_000 } = {}) {
   return new Promise((resolve) => {
-    execFile("git", ["remote", "get-url", "origin"], { cwd }, (error, stdout) => resolve(error ? "" : stdout.trim()));
+    execFile("git", ["remote", "get-url", "origin"], { cwd, timeout: timeoutMs }, (error, stdout) => resolve(error ? "" : stdout.trim()));
   });
 }
 

@@ -273,6 +273,7 @@ export function normalizeIssueComment(node, headSha = null) {
 }
 
 const IGNORED_BOT_COMMENT_MARKER = /<!--\s*(?:linear-linkback|tars-review|pi-tars)(?![a-z0-9])/i;
+export const GREPTILE_STATUS_MARKER = /^\s*<!--\s*greptile-status\s*-->/i;
 
 function isConfiguredTextReviewerComment(comment, textReviewerRules) {
   const author = login(comment.author);
@@ -282,7 +283,8 @@ function isConfiguredTextReviewerComment(comment, textReviewerRules) {
 }
 
 function isIgnoredBotStatusComment(comment) {
-  return comment.isBot && IGNORED_BOT_COMMENT_MARKER.test(comment.body);
+  return comment.isBot && (IGNORED_BOT_COMMENT_MARKER.test(comment.body) ||
+    (login(comment.author) === "greptile-apps" && GREPTILE_STATUS_MARKER.test(comment.body)));
 }
 
 function isActionableIssueComment(comment, prAuthor, textReviewerRules) {

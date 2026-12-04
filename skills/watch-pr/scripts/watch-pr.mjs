@@ -9,6 +9,7 @@ import {
   QueryError,
   clampInterval,
   createGhClient,
+  createProgressLogger,
   createRateLimitBackoff,
   readTogether,
   waitUntilElapsed,
@@ -16,13 +17,24 @@ import {
 import { createGitHub } from "./github.mjs";
 import {
   ConfigError,
+  DEFAULT_WATCH_TIMEOUT_SECONDS,
   configPath,
   loadConfig,
   parsePrTarget,
+  parseSeconds,
   resolveGitHubCli,
   settingsFor,
 } from "./repo-config.mjs";
-import { EXIT, assess, expectedChecks, render, reviewerStates, stillWaiting, verdictFields } from "./verdict.mjs";
+import {
+  DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS,
+  EXIT,
+  assess,
+  expectedChecks,
+  render,
+  reviewerStates,
+  stillWaiting,
+  verdictFields,
+} from "./verdict.mjs";
 
 const USAGE = `Usage: watch-pr.mjs <number|url> [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA] [--required-checks-only] [--once]
        watch-pr.mjs --once [--json] <number|url> [<number|url> ...]
@@ -31,7 +43,8 @@ Waits until the pull request is ready to merge or blocked. The last output is th
 
   <number|url>            pull request number or URL (also --pr NUMBER)
   --repo                  OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
-  --timeout               give up after this many seconds; default 3600, 0 waits without limit
+  --timeout               give up after this many seconds; defaults to configured timeoutSeconds
+                          or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
   --interval              seconds between ordinary polls; default 60, minimum 30 (lower values clamp to 30)
   --sha                   evaluate only once the pull request head is this commit, full or short
   --required-checks-only  treat non-required checks as optional when pending or cancelled
@@ -47,14 +60,6 @@ reviewer did not sign off, 9 unknown, 64 usage.
 
 class UsageError extends Error {}
 
-function seconds(name, value, { zero }) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0 || (parsed === 0 && !zero)) {
-    throw new UsageError(`--${name} must be a number ${zero ? "of at least 0" : "greater than 0"}`);
-  }
-  return parsed;
-}
-
 async function parse(argv) {
   let parsed;
   try {
@@ -65,7 +70,7 @@ async function parse(argv) {
         repo: { type: "string" },
         owner: { type: "string" },
         pr: { type: "string" },
-        timeout: { type: "string", default: "3600" },
+        timeout: { type: "string" },
         interval: { type: "string", default: String(DEFAULT_INTERVAL_SECONDS) },
         sha: { type: "string" },
         "required-checks-only": { type: "boolean", default: false },
@@ -96,8 +101,8 @@ async function parse(argv) {
   }
   return {
     prs,
-    timeout: seconds("timeout", values.timeout, { zero: true }),
-    interval: clampInterval(seconds("interval", values.interval, { zero: false })),
+    timeout: values.timeout === undefined ? null : parseSeconds("timeout", values.timeout, { zero: true }, UsageError),
+    interval: clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
     sha,
     requiredChecksOnly: values["required-checks-only"],
     once: values.once,
@@ -131,7 +136,9 @@ async function main(argv, env) {
   return Math.max(...results.map(({ fields }) => fields.exitCode));
 }
 
-async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, { settingsPath, settings, env }) {
+async function watch(pr, options, { settingsPath, settings, env }) {
+  const { interval, sha, requiredChecksOnly, once } = options;
+  const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
   const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
   const client = createGhClient(executable, { env });
   const github = createGitHub(client);
@@ -168,6 +175,7 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
       configPath: settingsPath,
       mergeWithoutApproval: settings.mergeWithoutApproval,
       reviewerChecks,
+      reviewerRules: settings.reviewers,
       optionalChecks,
       textReviewerRules,
       requiredChecksOnly,
@@ -194,7 +202,7 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
     view.startHead = startHead ??= facts.head;
     const nowElapsed = elapsed();
     if (!headFirstSeenAt.has(facts.head)) headFirstSeenAt.set(facts.head, nowElapsed);
-    const elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
+    view.elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
 
     let ejectedMergeQueue = null;
     if (facts.mergeQueue) {
@@ -232,7 +240,7 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
       baseRef: facts.baseRef,
       checks,
       texts,
-      elapsedOnHead,
+      elapsedOnHead: view.elapsedOnHead,
       isDraft: facts.isDraft,
     });
     return view;
@@ -240,7 +248,7 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
 
   const sleep = (deadline = elapsed() + interval) => waitUntilElapsed(deadline, { elapsed, remaining });
   const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
-  const HEARTBEAT_SECONDS = 300;
+  const logProgress = createProgressLogger(log, elapsed);
   function queryBlocked(exitCode, reason) {
     const outcome = { kind: "blocked", exitCode, reason };
     const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
@@ -252,19 +260,6 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
   }
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
   const seen = new Set();
-  let progress = null;
-  let lastProgressAt = 0;
-  function logProgress(line) {
-    const now = elapsed();
-    if (line !== progress) {
-      log(line);
-      progress = line;
-      lastProgressAt = now;
-    } else if (now - lastProgressAt >= HEARTBEAT_SECONDS) {
-      log(`${line} (${Math.floor(now)} s elapsed)`);
-      lastProgressAt = now;
-    }
-  }
   try {
     for (;;) {
       let view;
@@ -274,8 +269,7 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
         if (supersededShaMove) {
           const { from, to } = supersededShaMove;
           supersededShaMove = null;
-          log(`head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)} while waiting for ${shortSha}; following ${to.slice(0, 7)}`);
-          progress = null;
+          logProgress(`head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)} while waiting for ${shortSha}; following ${to.slice(0, 7)}`);
         }
         if (view.waitingForHead) {
           if (once || timedOut()) {
@@ -327,12 +321,13 @@ async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, {
       const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
       logProgress(line);
       let wake = elapsed() + interval;
-      const pendingTextDeadlines = view.reviewers
-        .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
-        .map((reviewer) => (headFirstSeenAt.get(view.facts.head) ?? elapsed()) + reviewer.timeoutSeconds);
-      if (pendingTextDeadlines.length && outcome.waiting.length === pendingTextDeadlines.length) {
-        const capWake = Math.max(...pendingTextDeadlines);
-        if (capWake > elapsed()) wake = Math.min(wake, capWake);
+      if (outcome.onlyTimedWaits) {
+        const firstSeen = headFirstSeenAt.get(view.facts.head);
+        const deadlines = view.reviewers
+          .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
+          .map((reviewer) => firstSeen + reviewer.timeoutSeconds);
+        if (outcome.capMissingWorkflows) deadlines.push(firstSeen + DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS);
+        if (deadlines.length) wake = Math.min(wake, Math.max(...deadlines));
       }
       await sleep(wake);
     }

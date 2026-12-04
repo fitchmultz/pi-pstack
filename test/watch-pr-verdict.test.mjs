@@ -448,6 +448,85 @@ test("required status checks that were never reported keep the pull request from
   assert.equal(unapproved.lines.at(-1), "merge: MERGEABLE; GitHub merge state BLOCKED; review decision REVIEW_REQUIRED");
 });
 
+test("an expected PR workflow becomes unknown at 300 seconds, but an unreported required check keeps waiting", () => {
+  const missingWorkflow = {
+    pullRequest: open(),
+    workflows: { "ci.yml": "on: pull_request\njobs: {}" },
+    checkRuns: [check("lint", "success")],
+  };
+  const args = ["--interval", "400", "--timeout", "1200"];
+  const missing = watch([missingWorkflow], { config: null, args });
+  assert.equal(missing.code, 9, missing.out);
+  assert.match(verdict(missing)[0], /^UNKNOWN: no run of 1 workflow \(ci.yml\) after 300 s$/);
+  assert.equal(missing.sleeps.length, 1);
+  assert.ok(missing.sleeps[0] <= 300_000, JSON.stringify(missing.sleeps));
+
+  const reviewerAndWorkflow = watch([missingWorkflow], {
+    config: { "*": { reviewers: [{ name: "Review bot", check: "Review bot", timeoutSeconds: 450 }] } },
+    args: ["--interval", "500"],
+  });
+  assert.equal(reviewerAndWorkflow.code, 9, reviewerAndWorkflow.out);
+  assert.match(verdict(reviewerAndWorkflow)[0], /^UNKNOWN: no run of 1 workflow \(ci.yml\) after 450 s; Review bot: no review/);
+  assert.equal(reviewerAndWorkflow.sleeps.length, 1);
+  assert.ok(reviewerAndWorkflow.sleeps[0] <= 450_000, JSON.stringify(reviewerAndWorkflow.sleeps));
+
+  const pending = watch([
+    { ...missingWorkflow, checkRuns: [check("lint", null)] }, missingWorkflow,
+  ], { config: null, args });
+  assert.equal(pending.code, 9, pending.out);
+  assert.match(verdict(pending)[0], /^UNKNOWN: no run of 1 workflow \(ci.yml\) after 400 s$/);
+  assert.deepEqual(pending.sleeps, [400_000]);
+
+  const required = {
+    ...missingWorkflow,
+    branch: { protection: { required_status_checks: { enforcement_level: "everyone", contexts: ["TARS review"] } } },
+  };
+  const waiting = watch([required], { config: null, args });
+  assert.equal(waiting.code, 5, waiting.out);
+  assert.equal(verdict(waiting)[0], "BLOCKED: timed out after 1200 s; waiting for: 1 required check not reported (TARS review)");
+  const late = watch([required, required, {
+    ...required, runs: [ciRun("pull_request")], checkRuns: [...required.checkRuns, check("TARS review", "success")],
+  }], { config: null, args });
+  assert.equal(late.code, 0, late.out);
+  assert.deepEqual(late.sleeps, [400_000, 400_000]);
+  const requiredOnly = watch([{ ...required, checkRuns: [check("TARS review", "success")] }],
+    { config: null, args: ["--once", "--required-checks-only"] });
+  assert.equal(requiredOnly.code, 0, requiredOnly.out);
+});
+
+test("watch-pr takes the repo timeout by default and lets --timeout override it, including zero", () => {
+  const pending = { pullRequest: open(), checkRuns: [check("CI", null)] };
+  const complete = { ...pending, checkRuns: [check("CI", "success")] };
+  const config = { "*": { timeoutSeconds: 75 }, fitchmultz: { timeoutSeconds: 60 }, "fitchmultz/pi": { timeoutSeconds: 40 } };
+  const scoped = watch([pending], { config, args: ["--interval", "60"] });
+  assert.equal(scoped.code, 5, scoped.out);
+  assert.match(verdict(scoped)[0], /timed out after 40 s/);
+  const explicit = watch([pending], { config, args: ["--timeout", "20"] });
+  assert.equal(explicit.code, 5, explicit.out);
+  assert.match(verdict(explicit)[0], /timed out after 20 s/);
+  const unlimited = watch([pending, complete], { config, args: ["--timeout", "0"] });
+  assert.equal(unlimited.code, 0, unlimited.out);
+  assert.deepEqual(unlimited.sleeps, [60_000]);
+});
+
+test("a private repo's rulesets upgrade notice does not hide classic required checks or other 403s", () => {
+  const required = "classic CI";
+  const state = {
+    pullRequest: open(),
+    checkRuns: [check("unrequired", "success")],
+    branch: { protection: { required_status_checks: { enforcement_level: "everyone", contexts: [required] } } },
+    fail: { endpoint: "/rules/branches/", status: 403, stderr: "gh: HTTP 403",
+      body: { message: "Upgrade to GitHub Pro or make this repository public to enable this feature." } },
+  };
+  const waiting = watch([state], { config: null });
+  assert.equal(waiting.code, 5, waiting.out);
+  assert.match(verdict(waiting)[0], /required check not reported \(classic CI\)/);
+  const other403 = watch([{ ...state, fail: { ...state.fail, body: { message: "Resource not accessible" } } }], { config: null });
+  assert.equal(other403.code, 7, other403.out);
+  const classic403 = watch([{ ...state, fail: { ...state.fail, endpoint: "pi/branches/" } }], { config: null });
+  assert.equal(classic403.code, 7, classic403.out);
+});
+
 test("the GitHub CLI comes from the owner's configuration, and WATCH_PR_GH overrides it", () => {
   const state = { pullRequest: open(), checkRuns: reviewersPassed() };
   assert.deepEqual(watch([state]).gh, ["gh-personal"]);
@@ -1782,6 +1861,141 @@ test("check-based TARS review matches `TARS review (<baseRef>)` on stacked PRs a
   }], { repo: "workos/alto", config: stackedConfig, args: ["--once"] });
   assert.equal(wrongBase.code, 5, wrongBase.out);
   assert.match(wrongBase.lines[0], /TARS review: not started on abe04d4/);
+});
+
+test("retargeting ignores only an old-base cancellation backed by an active-base reviewer check", () => {
+  const rule = { name: "TARS review", check: "TARS review" };
+  const config = { "*": { reviewers: [rule] } };
+  const oldName = "TARS review (feature)";
+  const before = { pullRequest: open({ baseRefName: "feature" }), checkRuns: [check(oldName, null)] };
+  const stale = check(oldName, "cancelled");
+  const fresh = check("TARS review", "success");
+  const after = { pullRequest: open(), checkRuns: [stale, fresh] };
+  const retargeted = watch([before, after], { config, args: ["--timeout", "120"] });
+  assert.equal(retargeted.code, 0, retargeted.out);
+  assert.ok(retargeted.lines.includes(`  optional (ignored): ${oldName} (cancelled)`));
+  const matrix = { ...stale, name: "TARS review (linux)" };
+  const oldRun = { ...ciRun("pull_request"), name: "Review", check_suite_id: matrix.check_suite.id };
+  const newRun = { ...oldRun, id: oldRun.id + 1, check_suite_id: fresh.check_suite.id };
+  const rerun = watch([{ ...after, checkRuns: [stale, fresh], runs: [oldRun, newRun] }], { config });
+  assert.equal(rerun.code, 0, rerun.out);
+  for (const stillBlocking of [
+    { ...after, checkRuns: [stale] },
+    { ...after, checkRuns: [stale, { ...fresh, id: stale.id - 1 }] },
+    { ...after, checkRuns: [check(oldName, "failure"), fresh] },
+    { ...after, branch: { protection: { required_status_checks: { contexts: [oldName] } } } },
+    { ...after, checkRuns: [{ ...matrix, app: { slug: "unrelated" } }, fresh] },
+    { ...after, checkRuns: [matrix, fresh], runs: [oldRun, { ...newRun, name: "Other", path: ".github/workflows/other.yml" }] },
+    { ...after, checkRuns: [matrix, { ...fresh, check_suite: matrix.check_suite }], runs: [oldRun] },
+  ]) {
+    const blocked = watch([stillBlocking], { config });
+    assert.equal(blocked.code, 4, blocked.out);
+  }
+});
+
+test("check reviewers cap a missing or stuck check without waiving GitHub-required checks", () => {
+  const name = "TARS review";
+  const rule = { name, check: name, timeoutSeconds: 45 };
+  const config = { "*": { reviewers: [rule] } };
+  const branchRequiring = (...contexts) => ({ protection: { required_status_checks: { contexts } } });
+  const absent = { pullRequest: open(), branch: branchRequiring(name), checkRuns: [check("lint", "success")] };
+  const running = { ...absent, checkRuns: [...absent.checkRuns, check(name, null)] };
+  const args = ["--interval", "400", "--timeout", "800"];
+  for (const [pendingReason, snapshot] of [["not started", absent], ["running", running]]) {
+    const watched = watch([snapshot], { config, args });
+    assert.equal(watched.code, 9, watched.out);
+    assert.match(verdict(watched)[0], new RegExp(`^UNKNOWN: TARS review: no review on abe04d4 after 45 s \\(timeout 45 s; ${pendingReason} on abe04d4\\)$`));
+    assert.equal(watched.sleeps.length, 1);
+    assert.ok(watched.sleeps[0] > 44_000 && watched.sleeps[0] <= 45_000, JSON.stringify(watched.sleeps));
+    if (pendingReason === "not started") {
+      assert.ok(watched.lines.includes(`expected checks: not registered: 1 required check not reported (${name})`));
+    }
+
+    const buildWaiting = {
+      ...snapshot, branch: branchRequiring(name, "build"),
+      checkRuns: [...snapshot.checkRuns, ...(pendingReason === "running" ? [check("build", null)] : [])],
+    };
+    const buildDone = { ...buildWaiting, checkRuns: [...snapshot.checkRuns, check("build", "success")] };
+    const waitedForBuild = watch([buildWaiting, buildDone], { config, args });
+    assert.equal(waitedForBuild.code, 9, waitedForBuild.out);
+    assert.match(verdict(waitedForBuild)[0], /after 400 s \(timeout 45 s;/);
+    assert.deepEqual(waitedForBuild.sleeps, [400_000]);
+  }
+
+  const withoutProtection = { ...absent, branch: undefined };
+  const draft = watch([{ ...withoutProtection, pullRequest: open({ isDraft: true }) }], { config, args });
+  assert.equal(draft.code, 6, draft.out);
+  assert.deepEqual(draft.sleeps, []);
+  const untimed = watch([withoutProtection], {
+    config: { "*": { reviewers: [{ name, check: name }] } }, args: ["--timeout", "60"],
+  });
+  assert.equal(untimed.code, 5, untimed.out);
+  assert.match(verdict(untimed)[0], /timed out after 60 s; waiting for: TARS review: not started/);
+});
+
+test("a timed-out check reviewer does not keep a missing workflow waiting indefinitely", () => {
+  const name = "TARS review";
+  const watched = watch([{
+    pullRequest: open(),
+    workflows: { "ci.yml": "on: pull_request\njobs: {}" },
+    checkRuns: [check("lint", "success"), check(name, null)],
+  }], {
+    config: { "*": { reviewers: [{ name, check: name, timeoutSeconds: 45 }] } },
+    args: ["--interval", "400", "--timeout", "800"],
+  });
+  assert.equal(watched.code, 9, watched.out);
+  assert.match(verdict(watched)[0], /^UNKNOWN: no run of 1 workflow \(ci.yml\) after 300 s; TARS review: no review/);
+});
+
+test("Greptile's excluded-author notice satisfies review and does not block pr-threads", () => {
+  const author = { __typename: "Bot", login: "greptile-apps[bot]" };
+  const exclude = "<!-- greptile-status -->\nPR author is in the excluded authors list.";
+  const state = {
+    pullRequest: open({ author: { __typename: "Bot", login: "dependabot[bot]" } }),
+    checkRuns: [check("Review bot", "success")],
+    comments: [{ user: { login: author.login }, updated_at: "2026-11-24T12:00:00Z", body: exclude }],
+    issueComments: [
+      { id: "IC_notice", author, body: exclude },
+      { id: "IC_status", author, body: "<!-- greptile-status -->\n**medium**: Review status summary" },
+    ],
+  };
+  const skipped = watch([state], { repo: "acme/app", args: ["--once", "--json"] });
+  assert.equal(skipped.code, 0, skipped.out);
+  const payload = JSON.parse(skipped.out);
+  assert.deepEqual(payload.reviewers[0], { name: "Greptile", state: "passed", text: "skipped (excluded author)" });
+  assert.deepEqual(payload.unaddressedComments, []);
+  const listed = runThreads([state], { args: ["418", "--repo", "acme/app", "--json"] });
+  assert.equal(listed.code, 0, listed.err);
+  assert.equal(JSON.parse(listed.out).unaddressedCommentCount, 0);
+
+  const wrongAuthor = watch([{ ...state, comments: [{ ...state.comments[0], user: { login: "another[bot]" } }] }],
+    { repo: "acme/app" });
+  assert.equal(wrongAuthor.code, 5, wrongAuthor.out);
+  assert.match(verdict(wrongAuthor)[0], /Greptile: no review found$/);
+});
+
+test("a newer Greptile status supersedes the old score, but quoted status markers do not hide findings", () => {
+  const author = { __typename: "Bot", login: "greptile-apps[bot]" };
+  const state = {
+    pullRequest: open({ author: { login: "contributor" } }),
+    checkRuns: [check("Review bot", "success")],
+    comments: [
+      { user: { login: author.login }, updated_at: "2026-11-24T12:00:00Z", body: `Confidence Score: 5/5\n/commit/${HEAD}` },
+      { user: { login: author.login }, updated_at: "2026-11-24T12:01:00Z", body: " \n<!-- GREPTILE-status-->\nReview in progress." },
+    ],
+  };
+  const waiting = watch([state], { repo: "acme/app" });
+  assert.equal(waiting.code, 5, waiting.out);
+  assert.match(verdict(waiting)[0], /Greptile: review in progress$/);
+
+  for (const [findingAuthor, body] of [
+    [{ __typename: "Bot", login: "another[bot]" }, "<!-- greptile-status -->\n**blocks · high**: The status marker is quoted above."],
+    [author, "**blocks · high**: This finding quotes `<!-- greptile-status -->`."],
+  ]) {
+    const blocked = watch([{ ...state, issueComments: [{ id: "IC_finding", author: findingAuthor, body }] }], { repo: "acme/app" });
+    assert.equal(blocked.code, 3, blocked.out);
+    assert.match(verdict(blocked)[0], /unaddressed PR comment/);
+  }
 });
 
 test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap without aborting CI early or breaking --once", () => {

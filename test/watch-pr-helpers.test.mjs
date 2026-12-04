@@ -1,4 +1,5 @@
 import assert from "node:assert/strict";
+import { spawnSync } from "node:child_process";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -38,9 +39,11 @@ test("repo-config resolves gh/approval precedence, merges reviewers/optionalChec
   try {
     const file = join(temp, "watch-pr.json");
     writeFileSync(file, JSON.stringify({
-      "*": { gh: "gh-personal", optionalChecks: ["Global Advisory"], reviewers: [{ name: "Global Bot", check: "Global Bot" }] },
+      "*": { gh: "gh-personal", timeoutSeconds: 3600, optionalChecks: ["Global Advisory"],
+        reviewers: [{ name: "Global Bot", check: "Global Bot" }] },
       workos: {
         gh: "gh-work",
+        timeoutSeconds: 2400,
         optionalChecks: ["TARS verification task"],
         reviewers: [
           { name: "Org Bot", check: "Org Bot" },
@@ -55,9 +58,10 @@ test("repo-config resolves gh/approval precedence, merges reviewers/optionalChec
       },
       "workos/tars": {
         mergeWithoutApproval: true,
+        timeoutSeconds: 1800,
         optionalChecks: ["TARS verification task", "Nightly Smoke"],
         reviewers: [
-          { name: "TARS review", check: "TARS review" },
+          { name: "TARS review", check: "TARS review", timeoutSeconds: 900 },
           {
             name: "Custom Text Bot",
             author: "custom[bot]",
@@ -73,6 +77,9 @@ test("repo-config resolves gh/approval precedence, merges reviewers/optionalChec
     const tars = settingsFor(scopes, "workos", "tars");
     assert.equal(tars.gh, "gh-work");
     assert.equal(tars.mergeWithoutApproval, true);
+    assert.equal(tars.timeoutSeconds, 1800);
+    assert.equal(settingsFor(scopes, "workos", "other").timeoutSeconds, 2400);
+    assert.equal(settingsFor(scopes, "other", "repo").timeoutSeconds, 3600);
     assert.deepEqual(tars.optionalChecks, ["Global Advisory", "TARS verification task", "Nightly Smoke"]);
     assert.deepEqual(tars.reviewers.map((rule) => rule.name), [
       "Global Bot",
@@ -84,12 +91,15 @@ test("repo-config resolves gh/approval precedence, merges reviewers/optionalChec
     assert.equal(tars.reviewers.find((rule) => rule.name === "Greptile").timeoutSeconds, DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS);
     assert.equal(DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS, 600);
     assert.equal(tars.reviewers.find((rule) => rule.name === "Custom Text Bot").timeoutSeconds, 180);
+    assert.equal(tars.reviewers.find((rule) => rule.name === "TARS review").timeoutSeconds, 900);
+    assert.equal(tars.reviewers.find((rule) => rule.name === "Global Bot").timeoutSeconds, undefined);
 
     // Missing config file produces empty defaults.
     const empty = loadConfig(join(temp, "missing.json"));
     assert.deepEqual(settingsFor(empty, "workos", "tars"), {
       gh: null,
       mergeWithoutApproval: false,
+      timeoutSeconds: null,
       optionalChecks: [],
       reviewers: [],
     });
@@ -105,7 +115,6 @@ test("repo-config resolves gh/approval precedence, merges reviewers/optionalChec
     writeFileSync(unknownKey, JSON.stringify({ workos: { unknownOption: true } }));
     assert.throws(() => loadConfig(unknownKey), ConfigError);
 
-    // Invalid timeoutSeconds values and check-rule timeoutSeconds fail fast with ConfigError.
     const baseTextRule = {
       name: "Greptile",
       author: "greptile-apps[bot]",
@@ -113,16 +122,18 @@ test("repo-config resolves gh/approval precedence, merges reviewers/optionalChec
       pass: "5/5",
       commit: "/commit/([0-9a-f]{40})",
     };
+    const checkRule = { name: "TARS review", check: "TARS review" };
+    const badFile = join(temp, "bad-timeout.json");
     for (const badTimeout of [0, -1, -600, 1.5, "600", null, true, {}]) {
-      const badFile = join(temp, `bad-timeout-${String(badTimeout)}.json`);
-      writeFileSync(badFile, JSON.stringify({ workos: { reviewers: [{ ...baseTextRule, timeoutSeconds: badTimeout }] } }));
-      assert.throws(() => loadConfig(badFile), ConfigError, `expected ConfigError for timeoutSeconds=${JSON.stringify(badTimeout)}`);
+      for (const scope of [
+        { timeoutSeconds: badTimeout },
+        { reviewers: [{ ...baseTextRule, timeoutSeconds: badTimeout }] },
+        { reviewers: [{ ...checkRule, timeoutSeconds: badTimeout }] },
+      ]) {
+        writeFileSync(badFile, JSON.stringify({ workos: scope }));
+        assert.throws(() => loadConfig(badFile), { name: "Error", message: /timeoutSeconds must be a positive integer/ });
+      }
     }
-    const checkWithTimeout = join(temp, "check-with-timeout.json");
-    writeFileSync(checkWithTimeout, JSON.stringify({
-      workos: { reviewers: [{ name: "TARS review", check: "TARS review", timeoutSeconds: 600 }] },
-    }));
-    assert.throws(() => loadConfig(checkWithTimeout), ConfigError);
 
     for (const badOptional of ["not-an-array", [""], [123]]) {
       const badOptFile = join(temp, "bad-optional.json");
@@ -175,6 +186,75 @@ test("gh-client strips GH_TOKEN/GITHUB_TOKEN and computes primary/secondary rate
 
   const terminal = new QueryError("not found", { retryable: false });
   await assert.rejects(readTogether([Promise.reject(longer), Promise.reject(terminal)]), (error) => error === terminal);
+});
+
+test("gh-client terminates a hung CLI and only marks reads retryable", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "timed-gh-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const executable = join(dir, "gh");
+  const calls = join(dir, "calls.jsonl");
+  writeFileSync(executable, `#!${process.execPath}
+import { appendFileSync } from "node:fs";
+appendFileSync(${JSON.stringify(calls)}, JSON.stringify(process.argv.slice(2)) + "\\n");
+setTimeout(() => {}, 2000);
+`, { mode: 0o755 });
+  const client = createGhClient(executable, { cliTimeoutMs: 400, env: { ...process.env, GH_HOST: "github.example" } });
+  t.after(() => client.close());
+
+  await assert.rejects(client.rest("repos/acme/app"), { message: /timed out after 400 ms/, retryable: true });
+  await assert.rejects(client.graphql("mutation { resolveReviewThread }"), { message: /timed out after 400 ms/, retryable: false });
+  await assert.rejects(client.json(["api", "graphql", "--input", "-"], { input: "{}", allowAuthRetry: false }),
+    { message: /timed out after 400 ms/, retryable: false });
+  assert.deepEqual(readFileSync(calls, "utf8").trim().split("\n").map((line) => JSON.parse(line).slice(0, 2)),
+    [["api", "repos/acme/app"], ["api", "graphql"], ["api", "graphql"]]);
+});
+
+test("gh-client does not retry a mutation with an empty CLI response", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "empty-gh-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const executable = join(dir, "gh");
+  writeFileSync(executable, "#!/bin/sh\nexit 0\n", { mode: 0o755 });
+  const client = createGhClient(executable, { env: { ...process.env, GH_HOST: "github.example" } });
+  t.after(() => client.close());
+  await assert.rejects(client.graphql("mutation { resolveReviewThread }"),
+    { message: /did not return JSON/, retryable: false });
+});
+
+test("Depot subprocesses time out and can read JSON beyond Node's default buffer", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "timed-depot-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "depot"), `#!${process.execPath}
+if (process.argv[3] === "hang") setTimeout(() => {}, 2000);
+else console.log(JSON.stringify({ log: "x".repeat(1024 * 1024 + 1) }));
+`, { mode: 0o755 });
+  const depot = new URL("../skills/watch-pr/scripts/depot.mjs", import.meta.url).href;
+  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+    import assert from "node:assert/strict";
+    import { depotJson, DepotError } from ${JSON.stringify(depot)};
+    await assert.rejects(depotJson("example", ["hang"], { timeoutMs: 400 }),
+      (error) => error instanceof DepotError && /timed out after 400 ms/.test(error.message));
+    await assert.rejects(depotJson("example", ["steps", "attempt"], { maxBuffer: 1024 }),
+      (error) => error instanceof DepotError && /maxBuffer/.test(error.message));
+    assert.equal((await depotJson("example", ["steps", "attempt"])).log.length, 1024 * 1024 + 1);
+  `], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: "utf8", timeout: 5000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+});
+
+test("originRemote stops waiting for a hung git subprocess", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "timed-git-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "git"), `#!${process.execPath}
+setTimeout(() => console.log("https://github.com/acme/app"), 2_000);
+`, { mode: 0o755 });
+  const config = new URL("../skills/watch-pr/scripts/repo-config.mjs", import.meta.url).href;
+  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", `
+    import { originRemote } from ${JSON.stringify(config)};
+    console.log(JSON.stringify(await originRemote(process.cwd(), { timeoutMs: 200 })));
+  `], { cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: "utf8", timeout: 5_000 });
+  assert.ifError(result.error);
+  assert.equal(result.status, 0, result.stderr);
+  assert.equal(result.stdout.trim(), '""');
 });
 
 test("gh-client revalidates single-page REST reads with If-None-Match ETags and skips unsafe multi-page caches", async () => {

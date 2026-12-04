@@ -6828,10 +6828,10 @@ index 583fe48499c8f8f71bd2deef4228d1f0129c03c7..3437467331de58a0f302b977c940eaf0
  Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 diff --git a/skills/watch-pr/SKILL.md b/skills/watch-pr/SKILL.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982ebef741207
+index 0000000000000000000000000000000000000000..dcb694a4a5f6e1dea6787b850436ae79b8a79c92
 --- /dev/null
 +++ b/skills/watch-pr/SKILL.md
-@@ -0,0 +1,187 @@
+@@ -0,0 +1,193 @@
 +---
 +name: watch-pr
 +description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch runs (watch-run); inspect failed CI (pr-logs)."
@@ -6854,7 +6854,7 @@ index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982eb
 +```
 +
 +- Name the pull request by URL, or by number with `--repo OWNER/NAME`. A number without `--repo` refers to the `origin` remote of the current directory.
-+- `--timeout SECONDS` ends the watch after that time. The default is 3600. `0` waits without limit.
++- `--timeout SECONDS` ends the watch after that time. It overrides the configured `timeoutSeconds`. If neither is set, the watch ends after 3600 seconds. `0` waits without limit.
 +- `--interval SECONDS` is the time between ordinary polls. The default is 60 and the minimum is 30 (lower positive values are clamped to 30 without error to protect GitHub API rate limits).
 +- `--once` prints the verdict for the current state and exits. Pass multiple PR numbers or URLs to print one summary line per PR in input order. The exit code is the highest verdict code, or `0` when each PR is `READY` or `MERGED`. Background polling still accepts one PR only.
 +- `--once --json` prints one verdict object, or an array for multiple PRs. It includes the verdict and exit code, head commit, checks, expected checks, reviewers, threads, PR comments, and merge state when available.
@@ -6865,7 +6865,7 @@ index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982eb
 +- **Sequencing rule:** never start `scripts/watch-pr.mjs` in the same parallel tool batch as `scripts/pr-threads.mjs` replies/resolutions or `gh pr comment` / review mutations. Always await the thread/comment mutation first, then start the watcher so its first poll cannot race ahead of the resolution and exit `3` on threads you were in the middle of resolving.
 +- While a watch is waiting, it logs each distinct waiting line immediately and emits a periodic heartbeat every 300 seconds (`(N s elapsed)`) when the waiting text is unchanged, so `output.log` distinguishes an active wait from a stalled process.
 +
-+For `github.com` reads, the watchers resolve the configured GitHub CLI's token once via `<cli> auth token --hostname github.com` (with ambient `GH_TOKEN`/`GITHUB_TOKEN` stripped) and use keep-alive `node:https`. Plain `gh` handles REST reads through `gh api` so a wrapper can choose the account for the repository. To use direct HTTPS for REST, configure an account-specific CLI such as `gh-work` or `gh-personal`. For GraphQL, configure the CLI for the account that can read the repository. Custom `GH_HOST` enterprise hosts, wrappers where token lookup fails, and all `pr-threads.mjs` mutations stay on the configured GitHub CLI. On a read's first HTTP `401` (or CLI exit 4), the watcher re-resolves the same configured account token once (discarding cached ETag responses if the token changed) and retries once before failing with auth diagnostics; mutations are never replayed.
++For `github.com` reads, the watchers resolve the configured GitHub CLI's token once via `<cli> auth token --hostname github.com` (with ambient `GH_TOKEN`/`GITHUB_TOKEN` stripped) and use keep-alive `node:https`. Plain `gh` handles REST reads through `gh api` so a wrapper can choose the account for the repository. To use direct HTTPS for REST, configure an account-specific CLI such as `gh-work` or `gh-personal`. For GraphQL, configure the CLI for the account that can read the repository. Custom `GH_HOST` enterprise hosts, wrappers where token lookup fails, and all `pr-threads.mjs` mutations stay on the configured GitHub CLI. On a read's first HTTP `401` (or CLI exit 4), the watcher re-resolves the same configured account token once (discarding cached ETag responses if the token changed) and retries once before failing with auth diagnostics; mutations are never replayed. GitHub and Depot CLI calls time out after 60 seconds.
 +
 +After a rate-limited read, the watcher uses a future reset or `Retry-After` instead of the ordinary polling interval. If that time has already passed, the watcher uses the ordinary interval to avoid retrying in a tight loop. Secondary limits without a deadline start with a wait of at least 60 seconds. Repeated secondary limits back off separately. These waits use no ordinary query retries and do not extend `--timeout`. With `--once`, the watcher reports the rate limit without waiting. Repeated single-page REST reads send `If-None-Match` with the previous response's ETag so unchanged GitHub responses return `304 Not Modified` without spending hourly REST quota.
 +
@@ -6897,7 +6897,7 @@ index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982eb
 +| 6 | `BLOCKED: ...` | Draft, closed, changes requested, behind the base branch, or GitHub requires an approving review. |
 +| 7 | `BLOCKED: GitHub query failed ...` | The watcher could not read GitHub. The block names the GitHub CLI it ran. |
 +| 8 | `BLOCKED: NAME did not sign off ...` | A required reviewer reported on this commit and did not pass. When a check-based reviewer fails or finishes skipped/neutral, its `reviewers:` line includes the check run link so you can inspect the Check Run summary even when no inline thread is open. |
-+| 9 | `UNKNOWN: ...` | The watcher cannot prove readiness — including when a silent text-based reviewer (such as Greptile) exceeds its per-head `timeoutSeconds` cap (default `600` s) after all non-timed-out checks and reviewers have settled. |
++| 9 | `UNKNOWN: ...` | The watcher cannot prove readiness. For example, a reviewer reached its per-head timeout or an expected workflow has no run. |
 +| 64 | none | Wrong arguments or an invalid configuration file. The message is on stderr. |
 +
 +- The notice of a succeeded job has no output. Exit 0 always means `READY` or `MERGED`. To see the commit, read the block with `{"action":"status","id":"JOB_ID"}`.
@@ -6909,12 +6909,12 @@ index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982eb
 +
 +## How the watcher decides
 +
-+- **Checks.** It reads the check runs, commit statuses and workflow runs of the head commit. It does not read the pull request's check list, which omits runs that `workflow_dispatch` started. A workflow run that is not finished, or did not succeed, counts as a check even while it has no job.
++- **Checks.** It reads the check runs, commit statuses and workflow runs of the head commit. It does not read the pull request's check list, which omits runs that `workflow_dispatch` started. A workflow run that is not finished, or did not succeed, counts as a check even while it has no job. For a private repository on GitHub Free, the watcher uses classic branch protection when the rulesets endpoint says it requires GitHub Pro or a public repository.
 +- **Optional checks.** Named checks listed in `optionalChecks` in `watch-pr.json` (even on stacked branches without branch-protection rules) and non-required checks under `--required-checks-only` settle without blocking when `pending` or `cancelled`, and appear in the verdict summary as `optional (ignored)`. Explicit failures (`failure`, `timed_out`, etc.) still block with exit 4. Required status checks declared by branch protection/rulesets and configured reviewer checks (including `${check} (${baseRef})` stacked-PR names) are never ignored. If GitHub declares no required status checks for the base branch, `--required-checks-only` fails closed with `UNKNOWN` (exit 9).
-+- **Checks that have not started.** A commit with no failed and no pending check is not ready while an expected check is absent. Expected checks are the status checks that the base branch requires, and each workflow that every push to the pull request starts. A workflow with a path or branch filter and no run is unknown, unless another run of the same event exists on the commit. A commit with no checks and no expected check is unknown.
-+- **Reviewers.** Only rules from the configuration count. A sign-off counts only on the head commit. Check-based reviewer rules (`{"name", "check"}`) match both `check` and `${check} (<baseRef>)` so stacked PRs targeting non-default base branches (for example `TARS review (feature-branch)`) match automatically while preserving fail-closed handling if any matching run failed, is pending, or was skipped. Text-based reviewer rules (`{"name", "author", "verdict", "pass", "commit", "timeoutSeconds"?}`) have no GitHub Check Run to signal progress or outages, so the watcher tracks when this invocation first observed each head commit (`headFirstSeenAt`, reset automatically when the head SHA advances) and caps silent waiting at `timeoutSeconds` (default `600` seconds). It never aborts early at `timeoutSeconds` while required CI checks or non-timed-out reviewers are still pending, and `--once` (`elapsedOnHead === 0`) still reports `pending` (`exit 5`); once all non-timed-out checks and reviewers settle and the text reviewer has exceeded `timeoutSeconds` on that head, the reviewer transitions from `pending` to `unknown` (`exit 9`, `UNKNOWN: <name>: no review on <shortSha> after <elapsed> s (timeout <cap> s; <state>)`) on that poll with 0 s extra delay. Without a rule, the block says `reviewers: no rule for OWNER/REPO`.
++- **Checks that have not started.** An expected PR workflow with no run becomes unknown after 300 seconds on the current head once no checks are still being waited on. Missing required status checks wait until the overall timeout unless a configured reviewer rule caps the wait. A workflow with a path or branch filter and no run is unknown unless another run of the same event exists on the commit. A commit with no checks and no expected check is unknown.
++- **Reviewers.** Only configured rules count. Check-based reviewers match `check` or `${check} (<baseRef>)`. An old-base cancellation is ignored only if the old check is not protected and a newer current-base check matches the same reviewer rule. Both checks must come from the same GitHub App outside Actions, or from the same workflow in distinct check suites. Other failures still block. Greptile’s excluded-author notice counts as `skipped (excluded author)`. A newer unscored Greptile status means the review is still in progress.
 +- **Merge queue.** When a pull request is queued in GitHub's merge queue (`mergeQueueEntry`), the watcher stays active (`waiting on <sha>: merge queue (#<pos>, <state> on <queueSha>)`) until the pull request merges (`MERGED`, exit `0`), the queue commit becomes `UNMERGEABLE` (exit `4`, listing failed checks on the queue commit), or GitHub ejects that commit from the merge queue before merging (exit `4` if queue-commit checks failed, else exit `6`).
-+- **Threads, PR comments, and merge state.** Every unresolved inline review thread blocks, and so does any **resolved** inline thread whose newest reply is from a non-author human reviewer or from a bot carrying a structured severity tag (such as `blocks · high` or a Greptile `P0`–`P3` badge), marked `[resolved, new reply]` with the latest reply's author, commit/timestamp context, severity, and snippet instead of the stale root comment. Polite bot confirmations without a severity tag do not re-surface resolved threads, and a later PR-author reply on that thread makes the newest comment the PR author's and clears the re-surfaced status automatically. The GraphQL query fetches both the root comment and the newest 20 replies (`rootComment` + `comments(last: 20)`) so long threads (>20 comments) preserve root metadata and always inspect the latest reply. The watcher also reads PR conversation comments in the same GraphQL query (paginating automatically when a PR has >100 comments) and blocks on unaddressed attributed review flags (such as Grok Bot `— Attributed to ...` / leading `Review flag` comments, even when posted under the PR author's login) until minimized as resolved (e.g. `pr-threads.mjs --resolve IC_...`), plus human reviewer comments from someone other than the PR author and bot comments carrying a structured severity tag until minimized or explicitly referenced (linked via `#issuecomment-<id>` / URL or quoted with `> ...`) by a later non-flag PR-author reply. Comments already consumed by a configured text reviewer rule (such as Greptile verdicts), automated bot linkback/summary comments (`<!-- linear-linkback -->`, `<!-- tars-review`, `<!-- pi-tars`), and informational deploy bots (GraphQL `Bot` accounts without a severity tag) do not block. Each thread includes its short commit SHA (`head` vs `older`), author, `path:line`, parsed severity tag (`blocks`, `fix-if-cheap`, `next-action`, `critical`, `high`, `medium`, `low`, `nit`, `p0`–`p3`) when present, and concise snippet. Conflicts, a draft, requested changes and a head behind its base block.
++- **Threads, PR comments, and merge state.** Every unresolved inline review thread blocks, and so does any **resolved** inline thread whose newest reply is from a non-author human reviewer or from a bot carrying a structured severity tag (such as `blocks · high` or a Greptile `P0`–`P3` badge), marked `[resolved, new reply]` with the latest reply's author, commit/timestamp context, severity, and snippet instead of the stale root comment. Polite bot confirmations without a severity tag do not re-surface resolved threads, and a later PR-author reply on that thread makes the newest comment the PR author's and clears the re-surfaced status automatically. The GraphQL query fetches both the root comment and the newest 20 replies (`rootComment` + `comments(last: 20)`) so long threads (>20 comments) preserve root metadata and always inspect the latest reply. The watcher also reads PR conversation comments in the same GraphQL query (paginating automatically when a PR has >100 comments) and blocks on unaddressed attributed review flags (such as Grok Bot `— Attributed to ...` / leading `Review flag` comments, even when posted under the PR author's login) until minimized as resolved (e.g. `pr-threads.mjs --resolve IC_...`), plus human reviewer comments from someone other than the PR author and bot comments carrying a structured severity tag until minimized or explicitly referenced (linked via `#issuecomment-<id>` / URL or quoted with `> ...`) by a later non-flag PR-author reply. Comments already consumed by a configured text reviewer rule (such as Greptile verdicts), automated bot linkback/summary comments (`<!-- linear-linkback -->`, `<!-- tars-review`, `<!-- pi-tars`), Greptile bot comments that start with `<!-- greptile-status -->`, and informational deploy bots (GraphQL `Bot` accounts without a severity tag) do not block. Each thread includes its short commit SHA (`head` vs `older`), author, `path:line`, parsed severity tag (`blocks`, `fix-if-cheap`, `next-action`, `critical`, `high`, `medium`, `low`, `nit`, `p0`–`p3`) when present, and concise snippet. Conflicts, a draft, requested changes and a head behind its base block.
 +
 +## Manage review threads and PR comments (`pr-threads.mjs`)
 +
@@ -6963,7 +6963,9 @@ index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982eb
 +node SKILL_DIRECTORY/scripts/pr-logs.mjs https://github.com/OWNER/REPO/actions/runs/123456789 https://depot.dev/orgs/ORG/workflows/WORKFLOW_ID --json
 +```
 +
-+The report includes failed job and step names, available GitHub check annotations, and the last 20 lines of failure context per job. Change the line count with `--max-lines`. GitHub Actions uses `gh run view --job … --log-failed`. Depot uses `depot ci steps` and the log excerpts retained by `depot ci diagnose`. Install and authenticate the Depot CLI to read Depot CI data.
++The report includes failed jobs and steps, available GitHub check annotations, and the last 20 lines of failure context per job. Change the line count with `--max-lines`. PR inspection omits cancelled checks when another check failed. For GitHub Actions, the script tries `gh run view --log-failed` first. If the run is still in progress, it downloads logs for failed steps, or the job log when no failed step has a number.
++
++Depot run and workflow reports use `depot ci diagnose --run`, as do multiple failed PR jobs in the same run. If an attempt is missing from the run diagnosis, the report labels it omitted only when Depot reports omissions, such as a positive `omitted_representative_count`. With no omissions, the report uses `depot ci diagnose --attempt` and still reads the failed steps. A single job also uses `--attempt`. Cancelled attempts skip diagnosis and step reads. Install and authenticate the Depot CLI to read Depot CI data.
 +
 +`--json` prints the reports in a `results` array. Rerun commands are shown as argument arrays in JSON, or copyable commands in text. The script never executes them. For Depot job URLs, the retry command names the parent run and the selected job. For a workflow or run, it names the parent run and each workflow with failed jobs.
 +
@@ -6980,11 +6982,13 @@ index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982eb
 +- Name the run by URL (`https://github.com/OWNER/REPO/actions/runs/<id>`) or by numeric ID with `--repo OWNER/NAME` (defaults to the `origin` remote of the current directory).
 +- For Depot CI, pass the dashboard URL (`https://depot.dev/orgs/ORG/workflows/ID`). Run, workflow, job (`?job=ID`), and attempt (`?job=ID&attempt=ID`) links are supported. The watcher looks up the parent run and polls `depot ci status` at the same interval. GitHub deployment approval flags do not apply to Depot.
 +- `--interval SECONDS` sets the ordinary polling interval. The default is 60 and the minimum is 30 (lower positive values are clamped to 30 without error).
-+- `--timeout SECONDS` ends the watch after that time. The default is 3600; `0` waits without limit.
++- `--timeout SECONDS` ends the watch after that time. It overrides the configured `timeoutSeconds`. If neither is set, the watch ends after 3600 seconds. `0` waits without limit. Depot URLs use the `*` setting if Depot does not report a repository.
 +- `--until-job NAME` (repeatable) matches a job name or `"Workflow / Job"`. Once all targets pass, it exits `0` even if a downstream deployment still needs approval. While a target is blocked at or behind an approval gate, it exits `6`. If any target fails, is cancelled, times out, or is skipped, it exits `4`.
 +- `--stop-at-waiting` exits `0` with `SETTLED: waiting at deployment gate (...)` once only this run's own approval jobs remain. Any failed or cancelled job still exits `4`. A gate on another run still exits `6`. With `--until-job`, a gate does not count as target success.
 +- `--wait-for-approval` keeps polling across approval gates until the run or targets finish or the watch times out. If you also pass `--stop-at-waiting`, `--wait-for-approval` takes precedence.
 +- `--once` evaluates the current state and exits without polling (run with `bash`).
++
++While a run is waiting, the watcher logs any change immediately and repeats the unchanged status after 300 seconds on a poll.
 +
 +By default the watcher exits `6` when deployment approval is required. The non-zero exit includes the verdict in the background completion notice. An automatic deployment timer without required reviewers keeps polling. So does a run that still shows `waiting` after GitHub cleared its pending deployments.
 +
@@ -7008,10 +7012,12 @@ index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982eb
 +Each key is `*` for every repository, an owner, or `OWNER/REPO`. Each value can contain:
 +
 +- `gh`: the GitHub CLI executable for these repositories. The most specific key wins. `WATCH_PR_GH` overrides it for one run.
++- `timeoutSeconds`: the default timeout for `watch-pr.mjs` and `watch-run.mjs`. Use a positive integer. The most specific key wins.
 +- `optionalChecks`: non-required check names (exact job name or `"Workflow / Job"`) treated as optional when `pending` or `cancelled`. The lists of `*`, the owner, and the repository all apply. Required checks and reviewer checks are never ignored, and explicit check failures still block with exit `4`.
 +- `reviewers`: reviewers that must sign off. The rules of `*`, the owner and the repository all apply.
-+  - `{"name", "check"}`: a check with this name (or `${check} (<baseRef>)` on stacked PRs) must pass on the head commit.
-+  - `{"name", "author", "verdict", "pass", "commit", "timeoutSeconds"?}`: the newest comment or review by `author` that matches the `verdict` pattern must capture the text `pass`. The `commit` pattern must capture the head commit from the same text. A review that does not match `commit` counts for the commit that GitHub recorded for it. Each pattern is a JavaScript regular expression with one capture group. `timeoutSeconds` (optional positive integer, default `600`) sets the maximum per-head wait before a silent text reviewer transitions from `pending` to `unknown` (exit `9`) once all other checks and reviewers have settled.
++  - `{"name", "check", "timeoutSeconds"?}`: a check with this name (or `${check} (<baseRef>)` on stacked PRs) must pass on the head commit. No per-head timeout applies unless configured.
++  - `{"name", "author", "verdict", "pass", "commit", "timeoutSeconds"?}`: the newest comment or review by `author` that matches the `verdict` pattern must capture the text `pass`. The `commit` pattern must capture the head commit from the same text. A review that does not match `commit` counts for the commit that GitHub recorded for it. Each pattern is a JavaScript regular expression with one capture group. The default per-head timeout is 600 seconds.
++  - For either rule, `timeoutSeconds` is a positive integer measured from the first poll that sees the head commit. A running or missing reviewer becomes unknown when the cap expires, even if GitHub also requires that check. The watcher exits `9 UNKNOWN` once other waits settle. The timeout never counts as a pass or waives branch protection.
 +- `mergeWithoutApproval`: `true` when the user may merge although GitHub requires an approving review. The default is `false`, and that state then blocks with exit 6.
 +
 +The watcher rejects a file with an unknown key. `watch-pr.mjs`, `pr-threads.mjs`, `pr-logs.mjs`, and `watch-run.mjs` strip ambient `GH_TOKEN` and `GITHUB_TOKEN` before running the configured GitHub CLI so account-routing wrappers always use their selected account.
@@ -7021,14 +7027,14 @@ index 0000000000000000000000000000000000000000..860e10ffdea01d94d88d82623d5982eb
 +For stacked PRs, start one `scripts/watch-pr.mjs` background job per PR so every PR in the stack uses the same `watch-pr.json` routing, required reviewers, checks, inline threads, and PR conversation comment checks. `gh pr checks --watch` and `gh run watch` remain useful only when the question is "did these checks finish" without repository routing, reviewer gates, comment tracking, rate-limit backoff, or manual deployment gates.
 diff --git a/skills/watch-pr/config.example.json b/skills/watch-pr/config.example.json
 new file mode 100644
-index 0000000000000000000000000000000000000000..fc1d76ee388bf377457381e092dfc1a7366d06e2
+index 0000000000000000000000000000000000000000..894cc58ce1d26c67ec091137a68573850bea51e0
 --- /dev/null
 +++ b/skills/watch-pr/config.example.json
 @@ -0,0 +1,21 @@
 +{
-+  "*": { "gh": "gh" },
++  "*": { "gh": "gh", "timeoutSeconds": 3600 },
 +  "my-user": {
-+    "reviewers": [{ "name": "Review bot", "check": "Review Bot / review" }]
++    "reviewers": [{ "name": "Review bot", "check": "Review Bot / review", "timeoutSeconds": 600 }]
 +  },
 +  "my-company": {
 +    "gh": "gh-work",
@@ -7048,16 +7054,18 @@ index 0000000000000000000000000000000000000000..fc1d76ee388bf377457381e092dfc1a7
 +}
 diff --git a/skills/watch-pr/scripts/depot.mjs b/skills/watch-pr/scripts/depot.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e2e7ee3919d5459a893b9a282b76e57757b383b8
+index 0000000000000000000000000000000000000000..cf1f1ad6b0fe466c22fbc343293c885728f57179
 --- /dev/null
 +++ b/skills/watch-pr/scripts/depot.mjs
-@@ -0,0 +1,79 @@
+@@ -0,0 +1,82 @@
 +import { execFile } from "node:child_process";
 +import { promisify } from "node:util";
 +
 +const exec = promisify(execFile);
 +
 +export class DepotError extends Error {}
++const DEPOT_TIMEOUT_MS = 60_000;
++const DEPOT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 +
 +/** Depot emits both workflow IDs and run IDs under the /workflows/ dashboard path. */
 +export function parseDepotUrl(value) {
@@ -7073,13 +7081,14 @@ index 0000000000000000000000000000000000000000..e2e7ee3919d5459a893b9a282b76e577
 +  return { url: url.href, org, id, jobId, attemptId };
 +}
 +
-+export async function depotJson(org, args) {
++export async function depotJson(org, args, { timeoutMs = DEPOT_TIMEOUT_MS, maxBuffer = DEPOT_MAX_BUFFER_BYTES } = {}) {
 +  const argv = ["ci", ...args, "--org", org, "--output", "json"];
 +  let stdout;
 +  try {
-+    ({ stdout } = await exec("depot", argv));
++    ({ stdout } = await exec("depot", argv, { timeout: timeoutMs, maxBuffer }));
 +  } catch (error) {
-+    const detail = error.stderr?.trim() || error.message;
++    const detail = error.killed || error.signal === "SIGTERM" || error.code === "ETIMEDOUT"
++      ? `timed out after ${timeoutMs} ms` : error.stderr?.trim() || error.message;
 +    throw new DepotError(`depot ci ${args.join(" ")}: ${detail.split(/\r?\n/, 1)[0]}`, { cause: error });
 +  }
 +  try {
@@ -7133,10 +7142,10 @@ index 0000000000000000000000000000000000000000..e2e7ee3919d5459a893b9a282b76e577
 +}
 diff --git a/skills/watch-pr/scripts/gh-client.mjs b/skills/watch-pr/scripts/gh-client.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194a0968823
+index 0000000000000000000000000000000000000000..443ec675f024d3196aaf2787a3db09f10a57e6e2
 --- /dev/null
 +++ b/skills/watch-pr/scripts/gh-client.mjs
-@@ -0,0 +1,877 @@
+@@ -0,0 +1,920 @@
 +// Shared zero-dependency GitHub API client, environment sanitizer, and
 +// rate-limit backoff helpers for watch-pr tools (`watch-pr.mjs`, `pr-threads.mjs`,
 +// and `watch-run.mjs`).
@@ -7160,6 +7169,9 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +/** Default and mandatory minimum polling interval (seconds) for GitHub API watchers. */
 +export const DEFAULT_INTERVAL_SECONDS = 60;
 +export const MIN_INTERVAL_SECONDS = 30;
++export const DEFAULT_CLI_TIMEOUT_MS = 60_000;
++export const RULESETS_PLAN_LIMIT = /upgrade to github pro|make this repository public/i;
++const HEARTBEAT_SECONDS = 300;
 +/** Bounded in-memory ETag cache size per client instance (protects long-running watchers). */
 +const MAX_ETAG_CACHE_ENTRIES = 128;
 +const DEFAULT_API_BASE_URL = "https://api.github.com";
@@ -7170,6 +7182,18 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +
 +/** Clamps any positive polling interval below the mandatory minimum up to `MIN_INTERVAL_SECONDS`. */
 +export const clampInterval = (seconds) => Math.max(MIN_INTERVAL_SECONDS, seconds);
++
++export function createProgressLogger(log, elapsed) {
++  let progress, lastProgressAt;
++  return (line) => {
++    const now = elapsed();
++    if (line !== progress) log(line);
++    else if (now - lastProgressAt >= HEARTBEAT_SECONDS) log(`${line} (${Math.floor(now)} s elapsed)`);
++    else return;
++    progress = line;
++    lastProgressAt = now;
++  };
++}
 +
 +/** A GitHub API or CLI request that failed. `retryable` is false when repeating it cannot help. */
 +export class QueryError extends Error {
@@ -7513,6 +7537,7 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 + *   apiBaseUrl?: string,
 + *   agent?: import("node:https").Agent | import("node:http").Agent,
 + *   timeoutMs?: number,
++ *   cliTimeoutMs?: number,
 + * }} [options]
 + */
 +export function createGhClient(executable, {
@@ -7520,6 +7545,7 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +  apiBaseUrl,
 +  agent: providedAgent,
 +  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
++  cliTimeoutMs = DEFAULT_CLI_TIMEOUT_MS,
 +} = {}) {
 +  const baseUrl = new URL(apiBaseUrl ?? DEFAULT_API_BASE_URL);
 +  const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;
@@ -7553,22 +7579,24 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +    etagCache.set(key, entry);
 +  }
 +
-+  function run(args, { input } = {}) {
++  function run(args, { input, retryable = true } = {}) {
 +    return new Promise((resolve, reject) => {
 +      const child = spawn(executable, args, {
 +        stdio: [input === undefined ? "ignore" : "pipe", "pipe", "pipe"],
 +        env: sanitizedEnv(env),
++        signal: AbortSignal.timeout(cliTimeoutMs),
 +      });
 +      let stdout = "";
 +      let stderr = "";
 +      child.stdout.setEncoding("utf8").on("data", (chunk) => { stdout += chunk; });
 +      child.stderr.setEncoding("utf8").on("data", (chunk) => { stderr += chunk; });
-+      child.on("error", (error) => reject(new QueryError(
-+        `cannot run GitHub CLI "${executable}": ${error.message}`, { retryable: false })));
++      child.on("error", (error) => reject(error.name === "AbortError"
++        ? new QueryError(`GitHub CLI "${executable}" timed out after ${cliTimeoutMs} ms`, { retryable })
++        : new QueryError(`cannot run GitHub CLI "${executable}": ${error.message}`, { retryable: false })));
 +      if (child.stdin) {
 +        // If the CLI exits early, report its exit status and error output.
 +        child.stdin.on("error", (error) => {
-+          if (error.code !== "EPIPE") reject(new QueryError(`cannot write to "${executable}": ${error.message}`));
++          if (error.code !== "EPIPE") reject(new QueryError(`cannot write to "${executable}": ${error.message}`, { retryable }));
 +        });
 +        child.stdin.end(input);
 +      }
@@ -7749,11 +7777,12 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +    const detail = firstLine(
 +      graphqlErrors[0]?.message || response.body?.message || response.rawBody,
 +    );
-+    const retryable = !graphqlErrors.some((error) =>
-+      ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
++    const planLimit = response.status === 403 && RULESETS_PLAN_LIMIT.test(detail);
++    const retryable = !planLimit &&
++      !graphqlErrors.some((error) => ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
 +    return new QueryError(
 +      `GitHub API ${label} returned HTTP ${response.status}${detail ? `: ${detail}` : ""}`,
-+      { retryable, rateLimit: retryable ? rateLimit : undefined, status: response.status },
++      { retryable, rateLimit: retryable || planLimit ? rateLimit : undefined, status: response.status },
 +    );
 +  }
 +
@@ -7925,7 +7954,7 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +    const requestArgs = cached
 +      ? [...args, "-H", `If-None-Match: ${cached.etag}`, "--include", "--jq", "."]
 +      : [...args, "--include", "--jq", "."];
-+    const { code, stdout, stderr } = await run(requestArgs, { input });
++    const { code, stdout, stderr } = await run(requestArgs, { input, retryable: allowAuthRetry });
 +    const pages = responsePages(stdout);
 +    // `gh api --include --jq .` exits 0 or 1 with an empty body on HTTP 304.
 +    if (cached && pages.length === 1 && pages[0].status === 304) {
@@ -7948,7 +7977,7 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +          sso,
 +        });
 +      }
-+      const detail = firstLine(stderr);
++      const detail = firstLine(stderr) || firstLine(response?.body?.message);
 +      const isAuthError = code === 4 || response?.status === 401;
 +      if (isAuthError) {
 +        if (allowAuthRetry) etagCache.clear();
@@ -7957,14 +7986,16 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +          { retryable: allowAuthRetry, status: response?.status ?? 401, authError: true },
 +        );
 +      }
-+      const rateLimit = response && rateLimitOf(response, graphqlErrors);
-+      const retryable = !graphqlErrors.some((error) =>
-+        ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
-+      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} exited ${code}${detail ? `: ${detail}` : ""}`,
-+        { retryable, rateLimit: retryable ? rateLimit : undefined, status: response?.status });
++      const rateLimit = allowAuthRetry && response ? rateLimitOf(response, graphqlErrors) : undefined;
++      const planLimit = response?.status === 403 && RULESETS_PLAN_LIMIT.test(response.body?.message ?? detail);
++      const retryable = allowAuthRetry && !planLimit &&
++        !graphqlErrors.some((error) => ["NOT_FOUND", "FORBIDDEN", "UNAUTHORIZED"].includes(error.type));
++      const message = planLimit ? firstLine(response.body?.message) || detail : detail;
++      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} exited ${code}${message ? `: ${message}` : ""}`,
++        { retryable, rateLimit: retryable || planLimit ? rateLimit : undefined, status: response?.status });
 +    }
 +    if (!pages.length || pages.some((page) => page.body === undefined)) {
-+      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} did not return JSON`);
++      throw new QueryError(`${executable} ${args.slice(0, 2).join(" ")} did not return JSON`, { retryable: allowAuthRetry });
 +    }
 +    const paginate = args.includes("--paginate");
 +    const value = paginate ? pages.map((page) => page.body) : pages[0].body;
@@ -7991,6 +8022,27 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +    return json(args, { cacheKey: `${paginate ? "P" : "S"}:${path}` });
 +  }
 +
++  /** REST read of a plain-text response, such as a workflow job or step log. */
++  async function text(path) {
++    if (!plainGh && (await ensureTransport()) === "https") {
++      const url = new URL(path.replace(/^\/+/, ""), baseHref);
++      return withHttpsAuth(async (token) => {
++        const response = await requestOnce(url, { token });
++        if (response.status !== 200) throw classifyHttpsFailure(response, { label: path });
++        return response.rawBody;
++      });
++    }
++    const { code, stdout, stderr } = await run(["api", "--allow-escape-sequences", path]);
++    if (code !== 0) {
++      const message = `${executable} api ${path}: ${firstLine(stderr) || `exit ${code}`}`;
++      if (code === 4) throw new QueryError(message, { retryable: true, status: 401, authError: true });
++      const httpStatus = /\(HTTP (\d{3})\)/.exec(stderr)?.[1];
++      const status = httpStatus === undefined ? undefined : Number(httpStatus);
++      throw new QueryError(message, { status, retryable: ![401, 403, 404, 410, 422].includes(status) });
++    }
++    return stdout;
++  }
++
 +  /** GraphQL query or mutation. Mutations always use the CLI path and never retry. */
 +  async function graphql(query, variables = {}, { paginate = false, cliOnly = false } = {}) {
 +    const mutation = cliOnly || isGraphqlMutation(query);
@@ -8012,19 +8064,19 @@ index 0000000000000000000000000000000000000000..ae3580d208747a8abbb22154a87c5194
 +    ownedAgent = null;
 +  }
 +
-+  return { executable, run, json, rest, graphql, close };
++  return { executable, run, json, rest, text, graphql, close };
 +}
 diff --git a/skills/watch-pr/scripts/github.mjs b/skills/watch-pr/scripts/github.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..26fd752a2051a0d390da7ab84af2f4265f8a0938
+index 0000000000000000000000000000000000000000..d43d57ee672dd48233787626acf5effe7020f639
 --- /dev/null
 +++ b/skills/watch-pr/scripts/github.mjs
-@@ -0,0 +1,271 @@
+@@ -0,0 +1,278 @@
 +// Read-only GitHub queries for the watcher, built on the shared gh-client.
 +// Every REST read names the commit it is about, so one poll never mixes two heads.
 +
 +import { basename } from "node:path";
-+import { QueryError, createGhClient, login, readTogether, segment } from "./gh-client.mjs";
++import { QueryError, RULESETS_PLAN_LIMIT, createGhClient, login, readTogether, segment } from "./gh-client.mjs";
 +import { normalizeIssueComment, normalizeThread } from "./threads.mjs";
 +
 +export { QueryError, login, readTogether };
@@ -8209,6 +8261,7 @@ index 0000000000000000000000000000000000000000..26fd752a2051a0d390da7ab84af2f426
 +            id: check.id,
 +            name: check.name,
 +            workflow: run?.name ?? null,
++            app: check.app?.slug ?? null,
 +            state: stateOf(check),
 +            detail: check.status !== "completed" ? check.status : check.conclusion,
 +            link: check.html_url || check.details_url || "",
@@ -8227,6 +8280,7 @@ index 0000000000000000000000000000000000000000..26fd752a2051a0d390da7ab84af2f426
 +        checks.push({
 +          name: `workflow ${basename(run.path)}`,
 +          workflow: run.name ?? null,
++          app: null,
 +          state,
 +          detail: run.status !== "completed" ? run.status : run.conclusion,
 +          link: run.link,
@@ -8236,6 +8290,7 @@ index 0000000000000000000000000000000000000000..26fd752a2051a0d390da7ab84af2f426
 +        checks.push({
 +          name: status.context,
 +          workflow: null,
++          app: null,
 +          state: status.state === "success" ? "passed" : status.state === "pending" ? "pending" : "failed",
 +          detail: status.state,
 +          link: status.target_url || "",
@@ -8262,7 +8317,11 @@ index 0000000000000000000000000000000000000000..26fd752a2051a0d390da7ab84af2f426
 +    async requiredChecks(pr, baseRef) {
 +      const base = `repos/${pr.owner}/${pr.repo}`;
 +      const [rulePages, branchPages] = await readTogether([
-+        client.rest(`${base}/rules/branches/${segment(baseRef)}?per_page=100`),
++        client.rest(`${base}/rules/branches/${segment(baseRef)}?per_page=100`).catch((error) => {
++          if (error instanceof QueryError && error.status === 403 && !error.rateLimit && !error.sso &&
++              RULESETS_PLAN_LIMIT.test(error.message)) return [];
++          throw error;
++        }),
 +        client.rest(`${base}/branches/${segment(baseRef)}`),
 +      ]);
 +      const names = rulePages.flat().filter((rule) => rule.type === "required_status_checks")
@@ -8293,11 +8352,12 @@ index 0000000000000000000000000000000000000000..26fd752a2051a0d390da7ab84af2f426
 +}
 diff --git a/skills/watch-pr/scripts/pr-logs.mjs b/skills/watch-pr/scripts/pr-logs.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..6ec8dec9278b75479301d093ffe2f82a8718909a
+index 0000000000000000000000000000000000000000..3b57fa33bdfb9c654885801cb09d32982388b552
 --- /dev/null
 +++ b/skills/watch-pr/scripts/pr-logs.mjs
-@@ -0,0 +1,298 @@
+@@ -0,0 +1,352 @@
 +#!/usr/bin/env node
++import { Readable } from "node:stream";
 +import { parseArgs } from "node:util";
 +import { DepotError, depotJson, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
 +import { QueryError, createGhClient, formatRateLimit, readTogether } from "./gh-client.mjs";
@@ -8316,6 +8376,9 @@ index 0000000000000000000000000000000000000000..6ec8dec9278b75479301d093ffe2f82a
 +`;
 +
 +class UsageError extends Error {}
++
++const CONCURRENCY = 6;
++const mapConcurrent = (items, concurrency, fn) => Readable.from(items).map(fn, { concurrency }).toArray();
 +
 +function parseUrl(value) {
 +  const depot = parseDepotUrl(value);
@@ -8378,6 +8441,9 @@ index 0000000000000000000000000000000000000000..6ec8dec9278b75479301d093ffe2f82a
 +const githubFailed = ({ status, conclusion }) => status === "completed" &&
 +  conclusion && !["success", "neutral", "skipped"].includes(conclusion);
 +const depotFailed = (status) => status === "failed" || status === "cancelled";
++const hasOmittedDuplicates = (diagnosis) => diagnosis?.bounds?.omitted_failure_group_count > 0 ||
++  diagnosis?.bounds?.omitted_attempt_count > 0 ||
++  (diagnosis?.failure_groups ?? []).some((group) => group.omitted_representative_count > 0);
 +const tail = (text, count) => text.trimEnd().split(/\r?\n/).filter(Boolean).slice(-count);
 +
 +function targetForCheck(repo, check) {
@@ -8435,26 +8501,41 @@ index 0000000000000000000000000000000000000000..6ec8dec9278b75479301d093ffe2f82a
 +  if (failed.length || (run && githubFailed(run))) {
 +    report.rerunCommands.push([client.executable, "run", "rerun", target.runId, "--failed", "--repo", repo]);
 +  }
-+  for (const job of failed) {
++  report.jobs = await mapConcurrent(failed, CONCURRENCY, async (job) => {
++    const failedSteps = (job.steps ?? []).filter(githubFailed);
 +    const detail = { id: String(job.id), name: job.name, status: job.conclusion, url: job.html_url,
-+      failedSteps: (job.steps ?? []).filter(githubFailed).map((step) => step.name) };
-+    report.jobs.push(detail);
++      failedSteps: failedSteps.map((step) => step.name) };
 +    detail.annotations = target.check?.id === job.id ? [] : await collect(report.errors,
 +      () => annotations(client, target, job.id), []);
 +    detail.logTail = await collect(report.errors, async () => {
 +      const { code, stdout, stderr } = await client.run(["run", "view", "--repo", repo, "--job", String(job.id), "--log-failed"]);
-+      if (code !== 0) throw new QueryError(`${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`);
-+      return tail(stdout, maxLines);
++      if (code === 0) return tail(stdout, maxLines);
++      if (/still in progress/i.test(stderr)) {
++        const jobPath = `${base}/jobs/${job.id}`;
++        const numberedSteps = failedSteps.filter((step) => step.number != null);
++        const paths = numberedSteps.length ? numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`) : [`${jobPath}/logs`];
++        const logs = [];
++        for (const path of paths) logs.push(await collect(report.errors, () => client.text(path), ""));
++        return tail(logs.join("\n"), maxLines);
++      }
++      throw new QueryError(`${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`);
 +    }, []);
-+  }
++    return detail;
++  });
 +}
 +
-+async function inspectDepot(target, report, { maxLines, clientFor, runs, statuses, checks }) {
-+  const runKey = `${target.org}/${target.id}`;
-+  if (!runs.has(runKey)) runs.set(runKey, resolveDepotRun(target));
-+  const { run, workflowId } = await runs.get(runKey);
++const depotRunKey = (target, run) => `${target.org}/${run.run_id}`;
++
++function getDepotRun(target, runs) {
++  const key = `${target.org}/${target.id}`;
++  if (!runs.has(key)) runs.set(key, resolveDepotRun(target));
++  return runs.get(key);
++}
++
++async function inspectDepot(target, report, { maxLines, clientFor, runs, statuses, checks, diagnoses, failedJobsByRun }) {
++  const { run, workflowId } = await getDepotRun(target, runs);
 +  report.runId = run.run_id;
-+  const statusKey = `${target.org}/${run.run_id}`;
++  const statusKey = depotRunKey(target, run);
 +  if (!statuses.has(statusKey)) statuses.set(statusKey, depotStatus(target.org, run.run_id));
 +  const snapshot = await statuses.get(statusKey);
 +  const { workflows, status, attempt } = selectDepotTarget(snapshot, { ...target, workflowId });
@@ -8463,42 +8544,60 @@ index 0000000000000000000000000000000000000000..6ec8dec9278b75479301d093ffe2f82a
 +  const repoTarget = { owner, repo };
 +  const sha = run.head_sha || run.sha;
 +  const retry = ["depot", "ci", "retry", run.run_id, "--org", target.org];
++  const diagnoseRun = !target.jobId || failedJobsByRun.get(statusKey)?.size > 1;
++  const failedJobs = [];
 +  for (const workflow of workflows) {
-+    const failedJobs = workflow.jobs.filter((job) => depotFailed(attempt?.status ?? job.status));
++    const failures = workflow.jobs.filter((job) => depotFailed(attempt?.status ?? job.status));
++    failedJobs.push(...failures.map((job) => ({ workflow, job })));
 +    if (workflow.error_message) report.workflowErrors.push({ name: workflow.name, message: workflow.error_message });
-+    if (!target.jobId && failedJobs.length) {
++    if (target.jobId) {
++      for (const job of failures) {
++        if (depotFailed(job.status)) report.rerunCommands.push([...retry, "--job", job.job_id]);
++      }
++    } else if (failures.length) {
 +      report.rerunCommands.push([...retry, "--failed", "--workflow", workflow.workflow_id]);
 +    }
-+    for (const job of failedJobs) {
-+      if (target.jobId && depotFailed(job.status)) report.rerunCommands.push([...retry, "--job", job.job_id]);
-+      const jobAttempt = attempt ?? job.attempts.reduce((latest, item) =>
-+        !latest || item.attempt > latest.attempt ? item : latest, null);
-+      const detail = { id: job.job_id, name: job.job_display_name, status: attempt?.status ?? job.status,
-+        url: jobAttempt?.view_url, failedSteps: [], logTail: [], annotations: [] };
-+      report.jobs.push(detail);
-+      if (!target.check && owner && repo && sha) {
-+        detail.annotations = await collect(report.errors, async () => {
-+          const client = clientFor(repoTarget);
-+          const key = `${run.repo}@${sha}`;
-+          if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
-+          const match = (await checks.get(key)).find((check) => {
-+            const link = parseDepotUrl(check.details_url);
-+            return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
-+          });
-+          return match ? annotations(client, repoTarget, match.id) : [];
-+        }, []);
-+      }
-+      if (!jobAttempt) continue;
-+      const { attempt_id: attemptId } = jobAttempt;
-+      const steps = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
-+      detail.failedSteps = (steps?.steps ?? []).filter(githubFailed).map((step) => step.name);
-+      const diagnosis = await collect(report.errors, () => depotJson(target.org, ["diagnose", "--attempt", attemptId]), null);
-+      const failure = diagnosis?.representative_attempts?.find((item) => item.attempt_id === attemptId);
-+      // Depot bounds and selects the log lines around the failing step on the server.
-+      const lines = failure?.relevant_lines?.map((line) => line.content).join("\n");
-+      detail.logTail = tail(lines || failure?.error_message || "", maxLines);
-+    }
 +  }
++  report.jobs = await mapConcurrent(failedJobs, CONCURRENCY, async ({ workflow, job }) => {
++    const jobAttempt = attempt ?? job.attempts.reduce((latest, item) =>
++      !latest || item.attempt > latest.attempt ? item : latest, null);
++    const detail = { id: job.job_id, name: job.job_display_name, status: attempt?.status ?? job.status,
++      url: jobAttempt?.view_url, failedSteps: [], logTail: [], annotations: [] };
++    if (!target.check && owner && repo && sha) {
++      detail.annotations = await collect(report.errors, async () => {
++        const client = clientFor(repoTarget);
++        const key = `${run.repo}@${sha}`;
++        if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
++        const match = (await checks.get(key)).find((check) => {
++          const link = parseDepotUrl(check.details_url);
++          return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
++        });
++        return match ? annotations(client, repoTarget, match.id) : [];
++      }, []);
++    }
++    if (!jobAttempt || jobAttempt.status === "cancelled") return detail;
++    const { attempt_id: attemptId } = jobAttempt;
++    let failure;
++    if (diagnoseRun) {
++      if (!diagnoses.has(statusKey)) diagnoses.set(statusKey, depotJson(target.org, ["diagnose", "--run", run.run_id]));
++      const runDiagnosis = await collect(report.errors, () => diagnoses.get(statusKey), null);
++      failure = runDiagnosis?.representative_attempts?.find((item) => item.attempt_id === attemptId);
++      if (!failure && hasOmittedDuplicates(runDiagnosis)) {
++        detail.omitted = "Omitted by Depot run diagnosis after representative failures.";
++        return detail;
++      }
++    }
++    if (!failure) {
++      const attemptDiag = await collect(report.errors, () => depotJson(target.org, ["diagnose", "--attempt", attemptId]), null);
++      failure = attemptDiag?.representative_attempts?.find((item) => item.attempt_id === attemptId);
++    }
++    const steps = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
++    detail.failedSteps = (steps?.steps ?? []).filter(githubFailed).map((step) => step.name);
++    // Depot bounds and selects the log lines around the failing step on the server.
++    const lines = failure?.relevant_lines?.map((line) => line.content).join("\n");
++    detail.logTail = tail(lines || failure?.error_message || "", maxLines);
++    return detail;
++  });
 +}
 +
 +async function inspect(target, context) {
@@ -8543,6 +8642,7 @@ index 0000000000000000000000000000000000000000..6ec8dec9278b75479301d093ffe2f82a
 +    for (const { name, message } of report.workflowErrors) console.log(`  ${name}: ${message}`);
 +    for (const job of report.jobs) {
 +      console.log(`  Job: ${job.name} (${job.status})`);
++      if (job.omitted) console.log(`    ${job.omitted}`);
 +      for (const step of job.failedSteps) console.log(`    Failed step: ${step}`);
 +      printAnnotations(job.annotations);
 +      for (const line of job.logTail) console.log(`    ${line}`);
@@ -8567,7 +8667,8 @@ index 0000000000000000000000000000000000000000..6ec8dec9278b75479301d093ffe2f82a
 +    return clients.get(executable);
 +  }
 +  try {
-+    const context = { maxLines: options.maxLines, clientFor, runs: new Map(), statuses: new Map(), checks: new Map() };
++    const context = { maxLines: options.maxLines, clientFor, runs: new Map(), statuses: new Map(), checks: new Map(),
++      diagnoses: new Map(), failedJobsByRun: new Map() };
 +    let targets = options.targets;
 +    const payload = { results: [] };
 +    if (options.pr) {
@@ -8576,9 +8677,21 @@ index 0000000000000000000000000000000000000000..6ec8dec9278b75479301d093ffe2f82a
 +      payload.pr = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
 +      payload.head = await github.head(pr);
 +      const { checks } = await github.commitChecks(pr, payload.head);
-+      targets = checks.filter((check) => check.state === "failed").map((check) => targetForCheck(pr, check));
++      const failedChecks = checks.filter((check) => check.state === "failed");
++      const hasFailure = failedChecks.some((check) => check.detail !== "cancelled");
++      targets = failedChecks.filter((check) => !hasFailure || check.detail !== "cancelled").map((check) => targetForCheck(pr, check));
++      const depotJobs = targets.filter((target) => target.provider === "depot" && target.jobId && target.check.detail !== "cancelled");
++      // Distinct workflow dashboard URLs can point at jobs in the same run.
++      await mapConcurrent(depotJobs, CONCURRENCY, async (target) => {
++        const resolved = await collect([], () => getDepotRun(target, context.runs), null);
++        if (!resolved) return; // The target report will show the failed read.
++        const key = depotRunKey(target, resolved.run);
++        if (!context.failedJobsByRun.has(key)) context.failedJobsByRun.set(key, new Set());
++        context.failedJobsByRun.get(key).add(target.jobId);
++      });
 +    }
-+    for (const target of targets) payload.results.push(await inspect(target, context));
++    payload.results = await mapConcurrent(targets, targets.every((target) => Boolean(target.jobId)) ? CONCURRENCY : 1,
++      (target) => inspect(target, context));
 +    if (options.json) console.log(JSON.stringify(payload, null, 2));
 +    else render(payload);
 +    return payload.results.some((result) => result.errors.length > 0) ? EXIT.queryFailed : 0;
@@ -9036,12 +9149,12 @@ index 0000000000000000000000000000000000000000..2e541ce7c334db6136540f91ca2e4de4
 +}
 diff --git a/skills/watch-pr/scripts/repo-config.mjs b/skills/watch-pr/scripts/repo-config.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4a282cebf
+index 0000000000000000000000000000000000000000..b3b7567c9779aacff79748eb2d351f46d25734d2
 --- /dev/null
 +++ b/skills/watch-pr/scripts/repo-config.mjs
-@@ -0,0 +1,203 @@
+@@ -0,0 +1,214 @@
 +// Shared repository configuration and GitHub CLI routing for watch-pr tools
-+// (`watch-pr.mjs`, `pr-threads.mjs`, and future `watch-run.mjs`).
++// (`watch-pr.mjs`, `pr-threads.mjs`, `pr-logs.mjs`, and `watch-run.mjs`).
 +
 +import { execFile } from "node:child_process";
 +import { readFileSync } from "node:fs";
@@ -9052,8 +9165,9 @@ index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4
 +
 +/** Default per-head stall timeout (10 minutes) for silent text-based reviewer rules. */
 +export const DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS = 600;
++export const DEFAULT_WATCH_TIMEOUT_SECONDS = 3600;
 +
-+const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval", "optionalChecks"]);
++const ALLOWED_KEYS = new Set(["gh", "reviewers", "mergeWithoutApproval", "optionalChecks", "timeoutSeconds"]);
 +const TEXT_REVIEWER_REQUIRED_KEYS = ["author", "commit", "name", "pass", "verdict"];
 +const TEXT_REVIEWER_ALLOWED_KEYS = new Set([...TEXT_REVIEWER_REQUIRED_KEYS, "timeoutSeconds"]);
 +
@@ -9068,6 +9182,22 @@ index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4
 +
 +function fail(path, message) {
 +  throw new ConfigError(`${path}: ${message}`);
++}
++
++function parseTimeout(path, where, value) {
++  if (!("timeoutSeconds" in value)) return undefined;
++  if (!Number.isInteger(value.timeoutSeconds) || value.timeoutSeconds <= 0) {
++    fail(path, `${where}.timeoutSeconds must be a positive integer`);
++  }
++  return value.timeoutSeconds;
++}
++
++export function parseSeconds(flag, raw, { zero }, ErrorType) {
++  const seconds = Number(raw);
++  if (!Number.isFinite(seconds) || seconds < 0 || (seconds === 0 && !zero)) {
++    throw new ErrorType(`--${flag} must be a number ${zero ? "of at least 0" : "greater than 0"}`);
++  }
++  return seconds;
 +}
 +
 +function pattern(path, where, value) {
@@ -9089,33 +9219,25 @@ index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4
 +    if (typeof value[key] !== "string" || !value[key]) fail(path, `${where}.${key} must be a non-empty string`);
 +    return value[key];
 +  };
-+  if (keys === "check,name") return { name: text("name"), check: text("check") };
-+  if ("check" in value && "timeoutSeconds" in value) {
-+    fail(path, `${where}.timeoutSeconds is only supported on text-based reviewer rules`);
++  if (keys === "check,name" || keys === "check,name,timeoutSeconds") {
++    return { name: text("name"), check: text("check"), timeoutSeconds: parseTimeout(path, where, value) };
 +  }
 +  if (
 +    rawKeys.every((key) => TEXT_REVIEWER_ALLOWED_KEYS.has(key)) &&
 +    TEXT_REVIEWER_REQUIRED_KEYS.every((key) => key in value)
 +  ) {
-+    let timeoutSeconds = DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS;
-+    if ("timeoutSeconds" in value) {
-+      if (typeof value.timeoutSeconds !== "number" || !Number.isInteger(value.timeoutSeconds) || value.timeoutSeconds <= 0) {
-+        fail(path, `${where}.timeoutSeconds must be a positive integer`);
-+      }
-+      timeoutSeconds = value.timeoutSeconds;
-+    }
 +    return {
 +      name: text("name"),
 +      author: text("author"),
 +      verdict: pattern(path, `${where}.verdict`, text("verdict")),
 +      pass: text("pass"),
 +      commit: pattern(path, `${where}.commit`, text("commit")),
-+      timeoutSeconds,
++      timeoutSeconds: parseTimeout(path, where, value) ?? DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS,
 +    };
 +  }
 +  return fail(
 +    path,
-+    `${where} must have the keys name and check, or name, author, verdict, pass and commit (with optional timeoutSeconds)`,
++    `${where} must have the keys name and check, or name, author, verdict, pass and commit; both allow timeoutSeconds`,
 +  );
 +}
 +
@@ -9124,7 +9246,7 @@ index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4
 + *
 + * The file is a JSON object. Each key is `*` (every repository), an owner, or
 + * `owner/repository`. Each value may hold `gh` (the GitHub CLI executable),
-+ * `reviewers` (a list of rules), and `mergeWithoutApproval` (true or false).
++ * `reviewers`, `mergeWithoutApproval`, `optionalChecks`, and `timeoutSeconds`.
 + * Unknown keys are rejected: a misspelled rule must not be silently dropped.
 + */
 +export function loadConfig(path) {
@@ -9161,6 +9283,7 @@ index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4
 +    scopes.set(scope.toLowerCase(), {
 +      gh: value.gh,
 +      mergeWithoutApproval: value.mergeWithoutApproval,
++      timeoutSeconds: parseTimeout(path, `"${scope}"`, value),
 +      optionalChecks: value.optionalChecks ?? [],
 +      reviewers: (value.reviewers ?? []).map((rule, index) => reviewer(path, `"${scope}".reviewers[${index}]`, rule)),
 +    });
@@ -9169,15 +9292,16 @@ index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4
 +}
 +
 +/**
-+ * Settings for one repository. The most specific `gh` and
-+ * `mergeWithoutApproval` win: repository, then owner, then `*`. Reviewer rules
-+ * add up across `*`, owner, and repo.
++ * Settings for one repository. The most specific `gh`, `mergeWithoutApproval`,
++ * and `timeoutSeconds` win: repository, then owner, then `*`. Reviewer rules and
++ * optional checks add up across these scopes.
 + */
 +export function settingsFor(scopes, owner, repo) {
 +  const matching = ["*", owner, `${owner}/${repo}`].map((scope) => scopes.get(scope.toLowerCase())).filter(Boolean);
 +  return {
 +    gh: matching.map((scope) => scope.gh).filter(Boolean).at(-1) ?? null,
 +    mergeWithoutApproval: matching.map((scope) => scope.mergeWithoutApproval).filter((value) => value !== undefined).at(-1) ?? false,
++    timeoutSeconds: matching.map((scope) => scope.timeoutSeconds).filter((value) => value !== undefined).at(-1) ?? null,
 +    optionalChecks: [...new Set(matching.flatMap((scope) => scope.optionalChecks ?? []))],
 +    reviewers: matching.flatMap((scope) => scope.reviewers),
 +  };
@@ -9198,9 +9322,9 @@ index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4
 +}
 +
 +/** Reads the `origin` remote URL of `cwd`, or returns `""` if unavailable. */
-+export function originRemote(cwd = process.cwd()) {
++export function originRemote(cwd = process.cwd(), { timeoutMs = 10_000 } = {}) {
 +  return new Promise((resolve) => {
-+    execFile("git", ["remote", "get-url", "origin"], { cwd }, (error, stdout) => resolve(error ? "" : stdout.trim()));
++    execFile("git", ["remote", "get-url", "origin"], { cwd, timeout: timeoutMs }, (error, stdout) => resolve(error ? "" : stdout.trim()));
 +  });
 +}
 +
@@ -9245,10 +9369,10 @@ index 0000000000000000000000000000000000000000..98169332ab0f214239f5c495683356c4
 +}
 diff --git a/skills/watch-pr/scripts/threads.mjs b/skills/watch-pr/scripts/threads.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..e6f97fbb0d58fa9233790aef321703a8a84d43a6
+index 0000000000000000000000000000000000000000..41d3571180f41a996017a1338923215c0f33a5d0
 --- /dev/null
 +++ b/skills/watch-pr/scripts/threads.mjs
-@@ -0,0 +1,491 @@
+@@ -0,0 +1,493 @@
 +// Review thread normalization, severity tag parsing, and formatting shared by
 +// `github.mjs`, `verdict.mjs`, and `pr-threads.mjs`.
 +
@@ -9524,6 +9648,7 @@ index 0000000000000000000000000000000000000000..e6f97fbb0d58fa9233790aef321703a8
 +}
 +
 +const IGNORED_BOT_COMMENT_MARKER = /<!--\s*(?:linear-linkback|tars-review|pi-tars)(?![a-z0-9])/i;
++export const GREPTILE_STATUS_MARKER = /^\s*<!--\s*greptile-status\s*-->/i;
 +
 +function isConfiguredTextReviewerComment(comment, textReviewerRules) {
 +  const author = login(comment.author);
@@ -9533,7 +9658,8 @@ index 0000000000000000000000000000000000000000..e6f97fbb0d58fa9233790aef321703a8
 +}
 +
 +function isIgnoredBotStatusComment(comment) {
-+  return comment.isBot && IGNORED_BOT_COMMENT_MARKER.test(comment.body);
++  return comment.isBot && (IGNORED_BOT_COMMENT_MARKER.test(comment.body) ||
++    (login(comment.author) === "greptile-apps" && GREPTILE_STATUS_MARKER.test(comment.body)));
 +}
 +
 +function isActionableIssueComment(comment, prAuthor, textReviewerRules) {
@@ -10003,17 +10129,23 @@ index 0000000000000000000000000000000000000000..7ee236a8170f556b38b8f46425174fa4
 +}
 diff --git a/skills/watch-pr/scripts/verdict.mjs b/skills/watch-pr/scripts/verdict.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f21dc7b81
+index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625533bf5fa
 --- /dev/null
 +++ b/skills/watch-pr/scripts/verdict.mjs
-@@ -0,0 +1,537 @@
+@@ -0,0 +1,596 @@
 +// Turns one observation of a pull request into the merge-readiness verdict:
 +// what the watcher decides, and the short block it prints last.
 +
 +import { basename } from "node:path";
 +import { login } from "./gh-client.mjs";
 +import { DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS } from "./repo-config.mjs";
-+import { actionableThreads, formatVerdictComment, formatVerdictThread, unaddressedIssueComments } from "./threads.mjs";
++import {
++  GREPTILE_STATUS_MARKER,
++  actionableThreads,
++  formatVerdictComment,
++  formatVerdictThread,
++  unaddressedIssueComments,
++} from "./threads.mjs";
 +import { classifyWorkflow } from "./triggers.mjs";
 +
 +/**
@@ -10025,6 +10157,7 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +export const BLOCK_BYTES = 2048;
 +/** Characters of a review thread's first comment shown in the block. */
 +const THREAD_EXCERPT = 200;
++export const DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS = 300;
 +
 +export const EXIT = {
 +  ready: 0,
@@ -10065,7 +10198,7 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +
 +/**
 + * Partitions checks into active buckets and `ignored` (non-required checks that
-+ * are `pending` or `cancelled` when `--required-checks-only` or `optionalChecks` applies).
++ * are optional or cancelled reviewer checks superseded after a base change).
 + *
 + * Fail-closed rules:
 + * - Required status checks from branch protection/rulesets and configured
@@ -10089,8 +10222,15 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +  for (const check of checks) {
 +    const isProtected = matchesCheckName(check, protectedSet);
 +    const isOptional = !isProtected && (allowAllNonRequired || matchesCheckName(check, optionalSet));
-+    const isIgnorableState = check.state === "pending" || (check.state === "failed" && check.detail === "cancelled");
-+    if (isOptional && isIgnorableState) {
++    const isCancelled = check.state === "failed" && check.detail === "cancelled";
++    const oldBase = !isProtected && isCancelled ? /^(.*) \((\S+)\)$/.exec(check.name) : null;
++    const superseded = oldBase && oldBase[2] !== baseRef && reviewerChecks.some((ruleCheck) =>
++      matchesReviewerCheckName({ ...check, name: oldBase[1] }, ruleCheck) &&
++      checks.some((active) => matchesReviewerCheckName(active, ruleCheck, baseRef) &&
++        typeof active.id === "number" && typeof check.id === "number" && active.id > check.id &&
++        ((!check.workflow && !active.workflow && Boolean(check.app) && active.app === check.app) ||
++          (Boolean(check.workflow) && active.workflow === check.workflow && check.suite !== active.suite))));
++    if (superseded || (isOptional && (check.state === "pending" || isCancelled))) {
 +      buckets.ignored.push(check);
 +    } else if (check.state === "passed") {
 +      buckets.passed.push(check);
@@ -10132,11 +10272,13 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +  return expected;
 +}
 +
-+function missingText({ missingWorkflows, missingRequired }, { requiredChecksOnly = false } = {}) {
++function missingWorkflowText(missingWorkflows) {
++  return `no run of ${plural(missingWorkflows.length, "workflow")} (${some(missingWorkflows)})`;
++}
++
++function missingText({ missingWorkflows, missingRequired }, { skipWorkflows = false } = {}) {
 +  const parts = [];
-+  if (!requiredChecksOnly && missingWorkflows.length) {
-+    parts.push(`no run of ${plural(missingWorkflows.length, "workflow")} (${some(missingWorkflows)})`);
-+  }
++  if (!skipWorkflows && missingWorkflows.length) parts.push(missingWorkflowText(missingWorkflows));
 +  if (missingRequired.length) parts.push(`${plural(missingRequired.length, "required check")} not reported (${some(missingRequired)})`);
 +  return parts.join("; ");
 +}
@@ -10147,50 +10289,59 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 + * `passed` is a sign-off on this commit. `pending` can still change without a
 + * new push. `rejected` cannot. `unknown` means the rule could not be evaluated.
 + *
-+ * @returns {{ name: string, state: "passed" | "pending" | "rejected" | "unknown", text: string, link?: string | null }[]}
++ * @returns {{ name: string, state: "passed" | "pending" | "rejected" | "unknown", text: string,
++ *   link?: string | null, timeoutSeconds?: number, timedOut?: boolean, elapsedSeconds?: number }[]}
 + */
 +export function reviewerStates(rules, { head, baseRef = null, checks, texts, elapsedOnHead = 0, isDraft = false }) {
++  function pendingOrTimedOut(rule, pendingReason) {
++    const { name, timeoutSeconds = rule.check === undefined ? DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS : undefined } = rule;
++    if (timeoutSeconds !== undefined && !isDraft && elapsedOnHead >= timeoutSeconds) {
++      const waited = Math.floor(elapsedOnHead);
++      return {
++        name,
++        state: "unknown",
++        text: `no review on ${short(head)} after ${waited} s (timeout ${timeoutSeconds} s; ${pendingReason})`,
++        timedOut: true,
++        elapsedSeconds: waited,
++        timeoutSeconds,
++      };
++    }
++    return { name, state: "pending", text: pendingReason, ...(timeoutSeconds !== undefined ? { timeoutSeconds } : {}) };
++  }
++
 +  return rules.map((rule) => {
 +    if (rule.check !== undefined) {
 +      const matching = checks.filter((check) => matchesReviewerCheckName(check, rule.check, baseRef));
 +      const on = `on ${short(head)}`;
-+      if (matching.length === 0) return { name: rule.name, state: "pending", text: `not started ${on}` };
++      if (matching.length === 0) return pendingOrTimedOut(rule, `not started ${on}`);
 +      const failed = matching.find((check) => check.state === "failed");
 +      if (failed) return { name: rule.name, state: "rejected", text: `${failed.detail} ${on}`, link: failed.link || null };
-+      if (matching.some((check) => check.state === "pending")) return { name: rule.name, state: "pending", text: `running ${on}` };
++      if (matching.some((check) => check.state === "pending")) return pendingOrTimedOut(rule, `running ${on}`);
 +      const skipped = matching.find((check) => check.state === "skipped");
 +      if (skipped) return { name: rule.name, state: "rejected", text: `${skipped.detail} ${on}, not a sign-off`, link: skipped.link || null };
 +      return { name: rule.name, state: "passed", text: `passed ${on}` };
 +    }
-+    const timeoutSeconds = rule.timeoutSeconds ?? DEFAULT_TEXT_REVIEWER_TIMEOUT_SECONDS;
-+    const pendingOrTimedOut = (pendingReason) => {
-+      if (!isDraft && elapsedOnHead >= timeoutSeconds) {
-+        const waited = Math.floor(elapsedOnHead);
-+        return {
-+          name: rule.name,
-+          state: "unknown",
-+          text: `no review on ${short(head)} after ${waited} s (timeout ${timeoutSeconds} s; ${pendingReason})`,
-+          timedOut: true,
-+          elapsedSeconds: waited,
-+          timeoutSeconds,
-+        };
-+      }
-+      return { name: rule.name, state: "pending", text: pendingReason, timeoutSeconds };
-+    };
 +    for (const text of texts) {
 +      if (text.author !== login(rule.author)) continue;
++      const isStatus = GREPTILE_STATUS_MARKER.test(text.body);
++      if (isStatus && /\bexcluded authors list\b/i.test(text.body)) {
++        return { name: rule.name, state: "passed", text: "skipped (excluded author)" };
++      }
 +      const verdict = rule.verdict.exec(text.body)?.[1];
-+      if (verdict === undefined) continue;
++      if (verdict === undefined) {
++        if (isStatus) return pendingOrTimedOut(rule, "review in progress");
++        continue;
++      }
 +      const commit = rule.commit.exec(text.body)?.[1] ?? text.commit;
 +      if (!commit) return { name: rule.name, state: "unknown", text: `${verdict}, but its text does not name a commit` };
 +      if (commit.length < 7 || !head.startsWith(commit)) {
-+        return pendingOrTimedOut(`${verdict} on ${short(commit)}, not on this commit`);
++        return pendingOrTimedOut(rule, `${verdict} on ${short(commit)}, not on this commit`);
 +      }
 +      return verdict === rule.pass
 +        ? { name: rule.name, state: "passed", text: `${verdict} on ${short(head)}` }
 +        : { name: rule.name, state: "rejected", text: `${verdict} on ${short(head)} (needs ${rule.pass})`, link: text.link || null };
 +    }
-+    return pendingOrTimedOut("no review found");
++    return pendingOrTimedOut(rule, "no review found");
 +  });
 +}
 +
@@ -10211,7 +10362,8 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 + * evidence then means "too early", not "unknown": GitHub creates workflow runs
 + * a few seconds after a push.
 + *
-+ * @returns {{ kind: "merged" | "ready" | "blocked" | "unknown" | "waiting", exitCode?: number, reason?: string, waiting?: string[] }}
++ * @returns {{ kind: "merged" | "ready" | "blocked" | "unknown" | "waiting", exitCode?: number,
++ *   reason?: string, waiting?: string[], onlyTimedWaits?: boolean, capMissingWorkflows?: boolean }}
 + */
 +export function assess({
 +  facts,
@@ -10222,9 +10374,11 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +  reviewers,
 +  mergeWithoutApproval,
 +  reviewerChecks = [],
++  reviewerRules = [],
 +  optionalChecks = [],
 +  textReviewerRules = [],
 +  requiredChecksOnly = false,
++  elapsedOnHead = 0,
 +}, { firstLook }) {
 +  if (facts.state === "MERGED") return { kind: "merged", exitCode: EXIT.ready };
 +  if (facts.state === "CLOSED") return blocked(EXIT.mergeGate, "pull request is closed without a merge");
@@ -10310,10 +10464,29 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +  }
 +
 +  const waiting = [];
-+  if (buckets.pending.length) waiting.push(`${plural(buckets.pending.length, "check")} pending`);
-+  const missing = missingText(expected, { requiredChecksOnly: enforceRequiredOnly });
++  const matchingReviewers = (check) => reviewerRules.flatMap((rule, index) =>
++    rule.check !== undefined && matchesReviewerCheckName(check, rule.check, facts.baseRef) ? [reviewers[index]] : []);
++  // An expired reviewer settles the wait, but its unknown verdict still prevents READY.
++  const allTimedOut = (matching) => matching.length > 0 && matching.every((reviewer) => reviewer.timedOut === true);
++  let pending = 0;
++  let uncappedCheck = false;
++  for (const check of buckets.pending) {
++    const matching = matchingReviewers(check);
++    if (allTimedOut(matching)) continue;
++    pending++;
++    uncappedCheck ||= !matching.length || matching.some((reviewer) => reviewer.timeoutSeconds === undefined);
++  }
++  if (pending) waiting.push(`${plural(pending, "check")} pending`);
++  const activeMissingRequired = expected.missingRequired.filter((name) =>
++    !allTimedOut(matchingReviewers({ name, workflow: null })));
++  const missingWorkflowsCanTimeOut = !enforceRequiredOnly && expected.missingWorkflows.length > 0 &&
++    pending === 0 && !facts.isDraft;
++  const missingWorkflowsTimedOut = missingWorkflowsCanTimeOut && elapsedOnHead >= DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS;
++  const missing = missingText({ ...expected, missingRequired: activeMissingRequired },
++    { skipWorkflows: enforceRequiredOnly || missingWorkflowsTimedOut });
 +  if (missing) waiting.push(missing);
-+  if (facts.mergeable === "UNKNOWN" || facts.mergeState === "UNKNOWN") waiting.push("GitHub is still computing mergeability");
++  const mergeabilityUnknown = facts.mergeable === "UNKNOWN" || facts.mergeState === "UNKNOWN";
++  if (mergeabilityUnknown) waiting.push("GitHub is still computing mergeability");
 +  if (!facts.isDraft) {
 +    for (const reviewer of reviewers) if (reviewer.state === "pending") waiting.push(`${reviewer.name}: ${reviewer.text}`);
 +  }
@@ -10322,7 +10495,18 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +    const qSha = facts.mergeQueue.headCommit ? ` on ${short(facts.mergeQueue.headCommit)}` : "";
 +    waiting.push(`merge queue (${pos}${facts.mergeQueue.state ?? "queued"}${qSha})`);
 +  }
-+  if (waiting.length) return { kind: "waiting", waiting };
++  if (waiting.length) {
++    const onlyTimedWaits = !facts.isDraft && !uncappedCheck && activeMissingRequired.every((name) =>
++      matchingReviewers({ name, workflow: null }).some((reviewer) => reviewer.timeoutSeconds !== undefined)) &&
++      !mergeabilityUnknown && !facts.mergeQueue &&
++      reviewers.every((reviewer) => reviewer.state !== "pending" || reviewer.timeoutSeconds !== undefined);
++    return {
++      kind: "waiting",
++      waiting,
++      onlyTimedWaits,
++      capMissingWorkflows: onlyTimedWaits && missingWorkflowsCanTimeOut && !missingWorkflowsTimedOut,
++    };
++  }
 +  if (firstLook && absent.length) return { kind: "waiting", waiting: ["checks may not have registered yet"] };
 +
 +  if (facts.isDraft) return blocked(EXIT.mergeGate, "pull request is a draft");
@@ -10331,6 +10515,7 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +    return blocked(EXIT.mergeGate, "GitHub requires an approving review");
 +  }
 +  const unknown = [
++    ...(missingWorkflowsTimedOut ? [`${missingWorkflowText(expected.missingWorkflows)} after ${Math.floor(elapsedOnHead)} s`] : []),
 +    ...(!enforceRequiredOnly ? expected.unreadable.map((name) => `cannot read the triggers of ${name}`) : []),
 +    ...absent,
 +    ...reviewers.filter((reviewer) => reviewer.state === "unknown").map((reviewer) => `${reviewer.name}: ${reviewer.text}`),
@@ -10358,7 +10543,7 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +    return "expected checks: none declared (required by --required-checks-only)";
 +  }
 +  const enforceRequiredOnly = requiredChecksOnly && expected.required.length > 0;
-+  const missing = missingText(expected, { requiredChecksOnly: enforceRequiredOnly });
++  const missing = missingText(expected, { skipWorkflows: enforceRequiredOnly });
 +  if (missing) return `expected checks: not registered: ${missing}`;
 +  if (enforceRequiredOnly) {
 +    return `expected checks: all required present (${plural(expected.required.length, "required check")}; --required-checks-only)`;
@@ -10546,10 +10731,10 @@ index 0000000000000000000000000000000000000000..b7454b98825009d1af2472d47041b52f
 +}
 diff --git a/skills/watch-pr/scripts/watch-pr.mjs b/skills/watch-pr/scripts/watch-pr.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c183aa8be
+index 0000000000000000000000000000000000000000..b2b11eab9ec132c927ff61905c04f1fa0db86625
 --- /dev/null
 +++ b/skills/watch-pr/scripts/watch-pr.mjs
-@@ -0,0 +1,350 @@
+@@ -0,0 +1,345 @@
 +#!/usr/bin/env node
 +// Waits until one pull request is ready to merge or blocked, then prints a
 +// short verdict as the last output. See ../SKILL.md for the verdict and exit codes.
@@ -10561,6 +10746,7 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +  QueryError,
 +  clampInterval,
 +  createGhClient,
++  createProgressLogger,
 +  createRateLimitBackoff,
 +  readTogether,
 +  waitUntilElapsed,
@@ -10568,13 +10754,24 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +import { createGitHub } from "./github.mjs";
 +import {
 +  ConfigError,
++  DEFAULT_WATCH_TIMEOUT_SECONDS,
 +  configPath,
 +  loadConfig,
 +  parsePrTarget,
++  parseSeconds,
 +  resolveGitHubCli,
 +  settingsFor,
 +} from "./repo-config.mjs";
-+import { EXIT, assess, expectedChecks, render, reviewerStates, stillWaiting, verdictFields } from "./verdict.mjs";
++import {
++  DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS,
++  EXIT,
++  assess,
++  expectedChecks,
++  render,
++  reviewerStates,
++  stillWaiting,
++  verdictFields,
++} from "./verdict.mjs";
 +
 +const USAGE = `Usage: watch-pr.mjs <number|url> [--repo OWNER/NAME] [--timeout SECONDS] [--interval SECONDS] [--sha SHA] [--required-checks-only] [--once]
 +       watch-pr.mjs --once [--json] <number|url> [<number|url> ...]
@@ -10583,7 +10780,8 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +
 +  <number|url>            pull request number or URL (also --pr NUMBER)
 +  --repo                  OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
-+  --timeout               give up after this many seconds; default 3600, 0 waits without limit
++  --timeout               give up after this many seconds; defaults to configured timeoutSeconds
++                          or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
 +  --interval              seconds between ordinary polls; default 60, minimum 30 (lower values clamp to 30)
 +  --sha                   evaluate only once the pull request head is this commit, full or short
 +  --required-checks-only  treat non-required checks as optional when pending or cancelled
@@ -10599,14 +10797,6 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +
 +class UsageError extends Error {}
 +
-+function seconds(name, value, { zero }) {
-+  const parsed = Number(value);
-+  if (!Number.isFinite(parsed) || parsed < 0 || (parsed === 0 && !zero)) {
-+    throw new UsageError(`--${name} must be a number ${zero ? "of at least 0" : "greater than 0"}`);
-+  }
-+  return parsed;
-+}
-+
 +async function parse(argv) {
 +  let parsed;
 +  try {
@@ -10617,7 +10807,7 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +        repo: { type: "string" },
 +        owner: { type: "string" },
 +        pr: { type: "string" },
-+        timeout: { type: "string", default: "3600" },
++        timeout: { type: "string" },
 +        interval: { type: "string", default: String(DEFAULT_INTERVAL_SECONDS) },
 +        sha: { type: "string" },
 +        "required-checks-only": { type: "boolean", default: false },
@@ -10648,8 +10838,8 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +  }
 +  return {
 +    prs,
-+    timeout: seconds("timeout", values.timeout, { zero: true }),
-+    interval: clampInterval(seconds("interval", values.interval, { zero: false })),
++    timeout: values.timeout === undefined ? null : parseSeconds("timeout", values.timeout, { zero: true }, UsageError),
++    interval: clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
 +    sha,
 +    requiredChecksOnly: values["required-checks-only"],
 +    once: values.once,
@@ -10683,7 +10873,9 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +  return Math.max(...results.map(({ fields }) => fields.exitCode));
 +}
 +
-+async function watch(pr, { timeout, interval, sha, requiredChecksOnly, once }, { settingsPath, settings, env }) {
++async function watch(pr, options, { settingsPath, settings, env }) {
++  const { interval, sha, requiredChecksOnly, once } = options;
++  const timeout = options.timeout ?? settings.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
 +  const { executable, source } = resolveGitHubCli(settings, { env, settingsPath });
 +  const client = createGhClient(executable, { env });
 +  const github = createGitHub(client);
@@ -10720,6 +10912,7 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +      configPath: settingsPath,
 +      mergeWithoutApproval: settings.mergeWithoutApproval,
 +      reviewerChecks,
++      reviewerRules: settings.reviewers,
 +      optionalChecks,
 +      textReviewerRules,
 +      requiredChecksOnly,
@@ -10746,7 +10939,7 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +    view.startHead = startHead ??= facts.head;
 +    const nowElapsed = elapsed();
 +    if (!headFirstSeenAt.has(facts.head)) headFirstSeenAt.set(facts.head, nowElapsed);
-+    const elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
++    view.elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
 +
 +    let ejectedMergeQueue = null;
 +    if (facts.mergeQueue) {
@@ -10784,7 +10977,7 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +      baseRef: facts.baseRef,
 +      checks,
 +      texts,
-+      elapsedOnHead,
++      elapsedOnHead: view.elapsedOnHead,
 +      isDraft: facts.isDraft,
 +    });
 +    return view;
@@ -10792,7 +10985,7 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +
 +  const sleep = (deadline = elapsed() + interval) => waitUntilElapsed(deadline, { elapsed, remaining });
 +  const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
-+  const HEARTBEAT_SECONDS = 300;
++  const logProgress = createProgressLogger(log, elapsed);
 +  function queryBlocked(exitCode, reason) {
 +    const outcome = { kind: "blocked", exitCode, reason };
 +    const url = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
@@ -10804,19 +10997,6 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +  }
 +  const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
 +  const seen = new Set();
-+  let progress = null;
-+  let lastProgressAt = 0;
-+  function logProgress(line) {
-+    const now = elapsed();
-+    if (line !== progress) {
-+      log(line);
-+      progress = line;
-+      lastProgressAt = now;
-+    } else if (now - lastProgressAt >= HEARTBEAT_SECONDS) {
-+      log(`${line} (${Math.floor(now)} s elapsed)`);
-+      lastProgressAt = now;
-+    }
-+  }
 +  try {
 +    for (;;) {
 +      let view;
@@ -10826,8 +11006,7 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +        if (supersededShaMove) {
 +          const { from, to } = supersededShaMove;
 +          supersededShaMove = null;
-+          log(`head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)} while waiting for ${shortSha}; following ${to.slice(0, 7)}`);
-+          progress = null;
++          logProgress(`head moved from ${from.slice(0, 7)} to ${to.slice(0, 7)} while waiting for ${shortSha}; following ${to.slice(0, 7)}`);
 +        }
 +        if (view.waitingForHead) {
 +          if (once || timedOut()) {
@@ -10879,12 +11058,13 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +      const line = `waiting on ${view.facts.head.slice(0, 7)}: ${outcome.waiting.join("; ")}`;
 +      logProgress(line);
 +      let wake = elapsed() + interval;
-+      const pendingTextDeadlines = view.reviewers
-+        .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
-+        .map((reviewer) => (headFirstSeenAt.get(view.facts.head) ?? elapsed()) + reviewer.timeoutSeconds);
-+      if (pendingTextDeadlines.length && outcome.waiting.length === pendingTextDeadlines.length) {
-+        const capWake = Math.max(...pendingTextDeadlines);
-+        if (capWake > elapsed()) wake = Math.min(wake, capWake);
++      if (outcome.onlyTimedWaits) {
++        const firstSeen = headFirstSeenAt.get(view.facts.head);
++        const deadlines = view.reviewers
++          .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
++          .map((reviewer) => firstSeen + reviewer.timeoutSeconds);
++        if (outcome.capMissingWorkflows) deadlines.push(firstSeen + DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS);
++        if (deadlines.length) wake = Math.min(wake, Math.max(...deadlines));
 +      }
 +      await sleep(wake);
 +    }
@@ -10902,7 +11082,7 @@ index 0000000000000000000000000000000000000000..96926d53919589024ffdefa529fe5a1c
 +}
 diff --git a/skills/watch-pr/scripts/watch-run.mjs b/skills/watch-pr/scripts/watch-run.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e41cd39d9
+index 0000000000000000000000000000000000000000..4b5d3bb1dc8904f06516bd1c9e14b7d8860dfdea
 --- /dev/null
 +++ b/skills/watch-pr/scripts/watch-run.mjs
 @@ -0,0 +1,653 @@
@@ -10920,13 +11100,16 @@ index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e
 +  QueryError,
 +  clampInterval,
 +  createGhClient,
++  createProgressLogger,
 +  createRateLimitBackoff,
 +  waitUntilElapsed,
 +} from "./gh-client.mjs";
 +import {
 +  ConfigError,
++  DEFAULT_WATCH_TIMEOUT_SECONDS,
 +  configPath,
 +  loadConfig,
++  parseSeconds,
 +  resolveGitHubCli,
 +  resolveRepo,
 +  settingsFor,
@@ -10958,7 +11141,8 @@ index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e
 +  <run-id|url>       GitHub Actions run ID/URL or Depot CI dashboard URL (also --run ID|URL)
 +  --repo             OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
 +  --interval         seconds between ordinary polls; default 60, minimum 30 (lower values clamp to 30)
-+  --timeout          give up after this many seconds; default 3600, 0 waits without limit
++  --timeout          give up after this many seconds; defaults to configured timeoutSeconds
++                     or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
 +  --until-job        repeatable job name (or "Workflow / Job") to wait for; settles with exit 0
 +                     once all named jobs succeed, even if downstream jobs are still waiting/running
 +  --stop-at-waiting  GitHub Actions only: settle with exit 0 when only this run's own deployment approval jobs
@@ -10972,14 +11156,6 @@ index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e
 +`;
 +
 +class UsageError extends Error {}
-+
-+function seconds(name, value, { zero }) {
-+  const parsed = Number(value);
-+  if (!Number.isFinite(parsed) || parsed < 0 || (parsed === 0 && !zero)) {
-+    throw new UsageError(`--${name} must be a number ${zero ? "of at least 0" : "greater than 0"}`);
-+  }
-+  return parsed;
-+}
 +
 +/** Parses a workflow run URL or numeric ID into `{ owner, repo, runId }`. */
 +async function parseRunTarget(target, { owner, repo, cwd = process.cwd() } = {}) {
@@ -11005,7 +11181,7 @@ index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e
 +        owner: { type: "string" },
 +        run: { type: "string" },
 +        interval: { type: "string", default: String(DEFAULT_INTERVAL_SECONDS) },
-+        timeout: { type: "string", default: "3600" },
++        timeout: { type: "string" },
 +        "until-job": { type: "string", multiple: true, default: [] },
 +        "stop-at-waiting": { type: "boolean", default: false },
 +        "wait-for-approval": { type: "boolean", default: false },
@@ -11036,8 +11212,8 @@ index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e
 +  return {
 +    target: resolved.target,
 +    depot,
-+    interval: clampInterval(seconds("interval", values.interval, { zero: false })),
-+    timeout: seconds("timeout", values.timeout, { zero: true }),
++    interval: clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
++    timeout: values.timeout === undefined ? null : parseSeconds("timeout", values.timeout, { zero: true }, UsageError),
 +    untilJobs,
 +    stopAtWaiting: values["stop-at-waiting"] && !values["wait-for-approval"],
 +    waitForApproval: values["wait-for-approval"],
@@ -11453,11 +11629,13 @@ index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e
 +    process.stdout.write(USAGE);
 +    return 0;
 +  }
-+  const { target, depot, interval, timeout, waitForApproval, once } = options;
++  const { target, depot, interval, waitForApproval, once } = options;
++  const settingsPath = configPath(env);
++  const config = loadConfig(settingsPath);
++  const settings = depot ? config.get("*") : settingsFor(config, target.owner, target.repo);
++  let timeout = options.timeout ?? settings?.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
 +  let client, base, executable, source;
 +  if (!depot) {
-+    const settingsPath = configPath(env);
-+    const settings = settingsFor(loadConfig(settingsPath), target.owner, target.repo);
 +    ({ executable, source } = resolveGitHubCli(settings, { env, settingsPath }));
 +    client = createGhClient(executable, { env });
 +    base = `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`;
@@ -11470,17 +11648,20 @@ index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e
 +  const timedOut = () => remaining() === 0;
 +  const sleep = () => waitUntilElapsed(elapsed() + interval, { elapsed, remaining });
 +  const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
++  const logProgress = createProgressLogger(log, elapsed);
 +  const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
-+  let progress = null;
 +
 +  try {
 +    for (;;) {
 +      let view;
 +      let outcome;
 +      try {
-+        view = depot
-+          ? await fetchDepotState(depot, depotRun ??= await resolveDepotRun(depot))
-+          : await fetchRunState(client, base, target);
++        if (depot && !depotRun) {
++          depotRun = await resolveDepotRun(depot);
++          const [owner, repo] = (depotRun.run.repo ?? "").split("/");
++          if (owner && repo) timeout = options.timeout ?? settingsFor(config, owner, repo).timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
++        }
++        view = depot ? await fetchDepotState(depot, depotRun) : await fetchRunState(client, base, target);
 +        outcome = assessRun(view, options);
 +        if (!depot && outcome.kind === "waiting" && !waitForApproval) {
 +          outcome = await assessApproval(client, base, view, outcome, options);
@@ -11541,8 +11722,7 @@ index 0000000000000000000000000000000000000000..b10ff82bbea97d526603f648e18dce6e
 +
 +      const shortSha = (view.run.head_sha || "unknown").slice(0, 7);
 +      const line = `waiting on ${shortSha}: ${outcome.waiting.join("; ")}`;
-+      if (line !== progress) log(line);
-+      progress = line;
++      logProgress(line);
 +      await sleep();
 +    }
 +  } finally {

@@ -12,13 +12,16 @@ import {
   QueryError,
   clampInterval,
   createGhClient,
+  createProgressLogger,
   createRateLimitBackoff,
   waitUntilElapsed,
 } from "./gh-client.mjs";
 import {
   ConfigError,
+  DEFAULT_WATCH_TIMEOUT_SECONDS,
   configPath,
   loadConfig,
+  parseSeconds,
   resolveGitHubCli,
   resolveRepo,
   settingsFor,
@@ -50,7 +53,8 @@ Waits for a GitHub Actions or Depot CI run to finish or settle, then prints a co
   <run-id|url>       GitHub Actions run ID/URL or Depot CI dashboard URL (also --run ID|URL)
   --repo             OWNER/NAME; default: the origin remote (also --owner OWNER --repo NAME)
   --interval         seconds between ordinary polls; default 60, minimum 30 (lower values clamp to 30)
-  --timeout          give up after this many seconds; default 3600, 0 waits without limit
+  --timeout          give up after this many seconds; defaults to configured timeoutSeconds
+                     or ${DEFAULT_WATCH_TIMEOUT_SECONDS}, 0 waits without limit
   --until-job        repeatable job name (or "Workflow / Job") to wait for; settles with exit 0
                      once all named jobs succeed, even if downstream jobs are still waiting/running
   --stop-at-waiting  GitHub Actions only: settle with exit 0 when only this run's own deployment approval jobs
@@ -64,14 +68,6 @@ Exit: 0 passed or settled, 4 failed or cancelled, 6 blocked on deployment approv
 `;
 
 class UsageError extends Error {}
-
-function seconds(name, value, { zero }) {
-  const parsed = Number(value);
-  if (!Number.isFinite(parsed) || parsed < 0 || (parsed === 0 && !zero)) {
-    throw new UsageError(`--${name} must be a number ${zero ? "of at least 0" : "greater than 0"}`);
-  }
-  return parsed;
-}
 
 /** Parses a workflow run URL or numeric ID into `{ owner, repo, runId }`. */
 async function parseRunTarget(target, { owner, repo, cwd = process.cwd() } = {}) {
@@ -97,7 +93,7 @@ async function parse(argv) {
         owner: { type: "string" },
         run: { type: "string" },
         interval: { type: "string", default: String(DEFAULT_INTERVAL_SECONDS) },
-        timeout: { type: "string", default: "3600" },
+        timeout: { type: "string" },
         "until-job": { type: "string", multiple: true, default: [] },
         "stop-at-waiting": { type: "boolean", default: false },
         "wait-for-approval": { type: "boolean", default: false },
@@ -128,8 +124,8 @@ async function parse(argv) {
   return {
     target: resolved.target,
     depot,
-    interval: clampInterval(seconds("interval", values.interval, { zero: false })),
-    timeout: seconds("timeout", values.timeout, { zero: true }),
+    interval: clampInterval(parseSeconds("interval", values.interval, { zero: false }, UsageError)),
+    timeout: values.timeout === undefined ? null : parseSeconds("timeout", values.timeout, { zero: true }, UsageError),
     untilJobs,
     stopAtWaiting: values["stop-at-waiting"] && !values["wait-for-approval"],
     waitForApproval: values["wait-for-approval"],
@@ -545,11 +541,13 @@ async function main(argv, env) {
     process.stdout.write(USAGE);
     return 0;
   }
-  const { target, depot, interval, timeout, waitForApproval, once } = options;
+  const { target, depot, interval, waitForApproval, once } = options;
+  const settingsPath = configPath(env);
+  const config = loadConfig(settingsPath);
+  const settings = depot ? config.get("*") : settingsFor(config, target.owner, target.repo);
+  let timeout = options.timeout ?? settings?.timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
   let client, base, executable, source;
   if (!depot) {
-    const settingsPath = configPath(env);
-    const settings = settingsFor(loadConfig(settingsPath), target.owner, target.repo);
     ({ executable, source } = resolveGitHubCli(settings, { env, settingsPath }));
     client = createGhClient(executable, { env });
     base = `repos/${encodeURIComponent(target.owner)}/${encodeURIComponent(target.repo)}/actions`;
@@ -562,17 +560,20 @@ async function main(argv, env) {
   const timedOut = () => remaining() === 0;
   const sleep = () => waitUntilElapsed(elapsed() + interval, { elapsed, remaining });
   const log = (text) => process.stdout.write(`${new Date().toISOString()} ${text}\n`);
+  const logProgress = createProgressLogger(log, elapsed);
   const backoff = createRateLimitBackoff({ interval, maxFailures: MAX_QUERY_FAILURES });
-  let progress = null;
 
   try {
     for (;;) {
       let view;
       let outcome;
       try {
-        view = depot
-          ? await fetchDepotState(depot, depotRun ??= await resolveDepotRun(depot))
-          : await fetchRunState(client, base, target);
+        if (depot && !depotRun) {
+          depotRun = await resolveDepotRun(depot);
+          const [owner, repo] = (depotRun.run.repo ?? "").split("/");
+          if (owner && repo) timeout = options.timeout ?? settingsFor(config, owner, repo).timeoutSeconds ?? DEFAULT_WATCH_TIMEOUT_SECONDS;
+        }
+        view = depot ? await fetchDepotState(depot, depotRun) : await fetchRunState(client, base, target);
         outcome = assessRun(view, options);
         if (!depot && outcome.kind === "waiting" && !waitForApproval) {
           outcome = await assessApproval(client, base, view, outcome, options);
@@ -633,8 +634,7 @@ async function main(argv, env) {
 
       const shortSha = (view.run.head_sha || "unknown").slice(0, 7);
       const line = `waiting on ${shortSha}: ${outcome.waiting.join("; ")}`;
-      if (line !== progress) log(line);
-      progress = line;
+      logProgress(line);
       await sleep();
     }
   } finally {

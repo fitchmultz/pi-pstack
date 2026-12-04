@@ -2,7 +2,7 @@
 // Every REST read names the commit it is about, so one poll never mixes two heads.
 
 import { basename } from "node:path";
-import { QueryError, createGhClient, login, readTogether, segment } from "./gh-client.mjs";
+import { QueryError, RULESETS_PLAN_LIMIT, createGhClient, login, readTogether, segment } from "./gh-client.mjs";
 import { normalizeIssueComment, normalizeThread } from "./threads.mjs";
 
 export { QueryError, login, readTogether };
@@ -187,6 +187,7 @@ export function createGitHub(executableOrClient, options) {
             id: check.id,
             name: check.name,
             workflow: run?.name ?? null,
+            app: check.app?.slug ?? null,
             state: stateOf(check),
             detail: check.status !== "completed" ? check.status : check.conclusion,
             link: check.html_url || check.details_url || "",
@@ -205,6 +206,7 @@ export function createGitHub(executableOrClient, options) {
         checks.push({
           name: `workflow ${basename(run.path)}`,
           workflow: run.name ?? null,
+          app: null,
           state,
           detail: run.status !== "completed" ? run.status : run.conclusion,
           link: run.link,
@@ -214,6 +216,7 @@ export function createGitHub(executableOrClient, options) {
         checks.push({
           name: status.context,
           workflow: null,
+          app: null,
           state: status.state === "success" ? "passed" : status.state === "pending" ? "pending" : "failed",
           detail: status.state,
           link: status.target_url || "",
@@ -240,7 +243,11 @@ export function createGitHub(executableOrClient, options) {
     async requiredChecks(pr, baseRef) {
       const base = `repos/${pr.owner}/${pr.repo}`;
       const [rulePages, branchPages] = await readTogether([
-        client.rest(`${base}/rules/branches/${segment(baseRef)}?per_page=100`),
+        client.rest(`${base}/rules/branches/${segment(baseRef)}?per_page=100`).catch((error) => {
+          if (error instanceof QueryError && error.status === 403 && !error.rateLimit && !error.sso &&
+              RULESETS_PLAN_LIMIT.test(error.message)) return [];
+          throw error;
+        }),
         client.rest(`${base}/branches/${segment(baseRef)}`),
       ]);
       const names = rulePages.flat().filter((rule) => rule.type === "required_status_checks")

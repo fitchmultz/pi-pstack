@@ -1,4 +1,5 @@
 #!/usr/bin/env node
+import { Readable } from "node:stream";
 import { parseArgs } from "node:util";
 import { DepotError, depotJson, depotStatus, parseDepotUrl, resolveDepotRun, selectDepotTarget } from "./depot.mjs";
 import { QueryError, createGhClient, formatRateLimit, readTogether } from "./gh-client.mjs";
@@ -17,6 +18,9 @@ Exit: 0 inspection complete, 7 a request failed, 64 usage or configuration error
 `;
 
 class UsageError extends Error {}
+
+const CONCURRENCY = 6;
+const mapConcurrent = (items, concurrency, fn) => Readable.from(items).map(fn, { concurrency }).toArray();
 
 function parseUrl(value) {
   const depot = parseDepotUrl(value);
@@ -79,6 +83,9 @@ const repoPath = ({ owner, repo }) => `repos/${encodeURIComponent(owner)}/${enco
 const githubFailed = ({ status, conclusion }) => status === "completed" &&
   conclusion && !["success", "neutral", "skipped"].includes(conclusion);
 const depotFailed = (status) => status === "failed" || status === "cancelled";
+const hasOmittedDuplicates = (diagnosis) => diagnosis?.bounds?.omitted_failure_group_count > 0 ||
+  diagnosis?.bounds?.omitted_attempt_count > 0 ||
+  (diagnosis?.failure_groups ?? []).some((group) => group.omitted_representative_count > 0);
 const tail = (text, count) => text.trimEnd().split(/\r?\n/).filter(Boolean).slice(-count);
 
 function targetForCheck(repo, check) {
@@ -136,26 +143,41 @@ async function inspectActions(client, target, report, maxLines) {
   if (failed.length || (run && githubFailed(run))) {
     report.rerunCommands.push([client.executable, "run", "rerun", target.runId, "--failed", "--repo", repo]);
   }
-  for (const job of failed) {
+  report.jobs = await mapConcurrent(failed, CONCURRENCY, async (job) => {
+    const failedSteps = (job.steps ?? []).filter(githubFailed);
     const detail = { id: String(job.id), name: job.name, status: job.conclusion, url: job.html_url,
-      failedSteps: (job.steps ?? []).filter(githubFailed).map((step) => step.name) };
-    report.jobs.push(detail);
+      failedSteps: failedSteps.map((step) => step.name) };
     detail.annotations = target.check?.id === job.id ? [] : await collect(report.errors,
       () => annotations(client, target, job.id), []);
     detail.logTail = await collect(report.errors, async () => {
       const { code, stdout, stderr } = await client.run(["run", "view", "--repo", repo, "--job", String(job.id), "--log-failed"]);
-      if (code !== 0) throw new QueryError(`${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`);
-      return tail(stdout, maxLines);
+      if (code === 0) return tail(stdout, maxLines);
+      if (/still in progress/i.test(stderr)) {
+        const jobPath = `${base}/jobs/${job.id}`;
+        const numberedSteps = failedSteps.filter((step) => step.number != null);
+        const paths = numberedSteps.length ? numberedSteps.map((step) => `${jobPath}/steps/${step.number}/logs`) : [`${jobPath}/logs`];
+        const logs = [];
+        for (const path of paths) logs.push(await collect(report.errors, () => client.text(path), ""));
+        return tail(logs.join("\n"), maxLines);
+      }
+      throw new QueryError(`${client.executable} run view --job ${job.id}: ${stderr.trim().split(/\r?\n/, 1)[0] || `exit ${code}`}`);
     }, []);
-  }
+    return detail;
+  });
 }
 
-async function inspectDepot(target, report, { maxLines, clientFor, runs, statuses, checks }) {
-  const runKey = `${target.org}/${target.id}`;
-  if (!runs.has(runKey)) runs.set(runKey, resolveDepotRun(target));
-  const { run, workflowId } = await runs.get(runKey);
+const depotRunKey = (target, run) => `${target.org}/${run.run_id}`;
+
+function getDepotRun(target, runs) {
+  const key = `${target.org}/${target.id}`;
+  if (!runs.has(key)) runs.set(key, resolveDepotRun(target));
+  return runs.get(key);
+}
+
+async function inspectDepot(target, report, { maxLines, clientFor, runs, statuses, checks, diagnoses, failedJobsByRun }) {
+  const { run, workflowId } = await getDepotRun(target, runs);
   report.runId = run.run_id;
-  const statusKey = `${target.org}/${run.run_id}`;
+  const statusKey = depotRunKey(target, run);
   if (!statuses.has(statusKey)) statuses.set(statusKey, depotStatus(target.org, run.run_id));
   const snapshot = await statuses.get(statusKey);
   const { workflows, status, attempt } = selectDepotTarget(snapshot, { ...target, workflowId });
@@ -164,42 +186,60 @@ async function inspectDepot(target, report, { maxLines, clientFor, runs, statuse
   const repoTarget = { owner, repo };
   const sha = run.head_sha || run.sha;
   const retry = ["depot", "ci", "retry", run.run_id, "--org", target.org];
+  const diagnoseRun = !target.jobId || failedJobsByRun.get(statusKey)?.size > 1;
+  const failedJobs = [];
   for (const workflow of workflows) {
-    const failedJobs = workflow.jobs.filter((job) => depotFailed(attempt?.status ?? job.status));
+    const failures = workflow.jobs.filter((job) => depotFailed(attempt?.status ?? job.status));
+    failedJobs.push(...failures.map((job) => ({ workflow, job })));
     if (workflow.error_message) report.workflowErrors.push({ name: workflow.name, message: workflow.error_message });
-    if (!target.jobId && failedJobs.length) {
+    if (target.jobId) {
+      for (const job of failures) {
+        if (depotFailed(job.status)) report.rerunCommands.push([...retry, "--job", job.job_id]);
+      }
+    } else if (failures.length) {
       report.rerunCommands.push([...retry, "--failed", "--workflow", workflow.workflow_id]);
     }
-    for (const job of failedJobs) {
-      if (target.jobId && depotFailed(job.status)) report.rerunCommands.push([...retry, "--job", job.job_id]);
-      const jobAttempt = attempt ?? job.attempts.reduce((latest, item) =>
-        !latest || item.attempt > latest.attempt ? item : latest, null);
-      const detail = { id: job.job_id, name: job.job_display_name, status: attempt?.status ?? job.status,
-        url: jobAttempt?.view_url, failedSteps: [], logTail: [], annotations: [] };
-      report.jobs.push(detail);
-      if (!target.check && owner && repo && sha) {
-        detail.annotations = await collect(report.errors, async () => {
-          const client = clientFor(repoTarget);
-          const key = `${run.repo}@${sha}`;
-          if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
-          const match = (await checks.get(key)).find((check) => {
-            const link = parseDepotUrl(check.details_url);
-            return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
-          });
-          return match ? annotations(client, repoTarget, match.id) : [];
-        }, []);
-      }
-      if (!jobAttempt) continue;
-      const { attempt_id: attemptId } = jobAttempt;
-      const steps = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
-      detail.failedSteps = (steps?.steps ?? []).filter(githubFailed).map((step) => step.name);
-      const diagnosis = await collect(report.errors, () => depotJson(target.org, ["diagnose", "--attempt", attemptId]), null);
-      const failure = diagnosis?.representative_attempts?.find((item) => item.attempt_id === attemptId);
-      // Depot bounds and selects the log lines around the failing step on the server.
-      const lines = failure?.relevant_lines?.map((line) => line.content).join("\n");
-      detail.logTail = tail(lines || failure?.error_message || "", maxLines);
-    }
   }
+  report.jobs = await mapConcurrent(failedJobs, CONCURRENCY, async ({ workflow, job }) => {
+    const jobAttempt = attempt ?? job.attempts.reduce((latest, item) =>
+      !latest || item.attempt > latest.attempt ? item : latest, null);
+    const detail = { id: job.job_id, name: job.job_display_name, status: attempt?.status ?? job.status,
+      url: jobAttempt?.view_url, failedSteps: [], logTail: [], annotations: [] };
+    if (!target.check && owner && repo && sha) {
+      detail.annotations = await collect(report.errors, async () => {
+        const client = clientFor(repoTarget);
+        const key = `${run.repo}@${sha}`;
+        if (!checks.has(key)) checks.set(key, createGitHub(client).commitCheckRuns(repoTarget, sha));
+        const match = (await checks.get(key)).find((check) => {
+          const link = parseDepotUrl(check.details_url);
+          return link?.org === target.org && link.id === workflow.workflow_id && link.jobId === job.job_id;
+        });
+        return match ? annotations(client, repoTarget, match.id) : [];
+      }, []);
+    }
+    if (!jobAttempt || jobAttempt.status === "cancelled") return detail;
+    const { attempt_id: attemptId } = jobAttempt;
+    let failure;
+    if (diagnoseRun) {
+      if (!diagnoses.has(statusKey)) diagnoses.set(statusKey, depotJson(target.org, ["diagnose", "--run", run.run_id]));
+      const runDiagnosis = await collect(report.errors, () => diagnoses.get(statusKey), null);
+      failure = runDiagnosis?.representative_attempts?.find((item) => item.attempt_id === attemptId);
+      if (!failure && hasOmittedDuplicates(runDiagnosis)) {
+        detail.omitted = "Omitted by Depot run diagnosis after representative failures.";
+        return detail;
+      }
+    }
+    if (!failure) {
+      const attemptDiag = await collect(report.errors, () => depotJson(target.org, ["diagnose", "--attempt", attemptId]), null);
+      failure = attemptDiag?.representative_attempts?.find((item) => item.attempt_id === attemptId);
+    }
+    const steps = await collect(report.errors, () => depotJson(target.org, ["steps", attemptId]), null);
+    detail.failedSteps = (steps?.steps ?? []).filter(githubFailed).map((step) => step.name);
+    // Depot bounds and selects the log lines around the failing step on the server.
+    const lines = failure?.relevant_lines?.map((line) => line.content).join("\n");
+    detail.logTail = tail(lines || failure?.error_message || "", maxLines);
+    return detail;
+  });
 }
 
 async function inspect(target, context) {
@@ -244,6 +284,7 @@ function render({ pr, head, results }) {
     for (const { name, message } of report.workflowErrors) console.log(`  ${name}: ${message}`);
     for (const job of report.jobs) {
       console.log(`  Job: ${job.name} (${job.status})`);
+      if (job.omitted) console.log(`    ${job.omitted}`);
       for (const step of job.failedSteps) console.log(`    Failed step: ${step}`);
       printAnnotations(job.annotations);
       for (const line of job.logTail) console.log(`    ${line}`);
@@ -268,7 +309,8 @@ async function main(argv, env) {
     return clients.get(executable);
   }
   try {
-    const context = { maxLines: options.maxLines, clientFor, runs: new Map(), statuses: new Map(), checks: new Map() };
+    const context = { maxLines: options.maxLines, clientFor, runs: new Map(), statuses: new Map(), checks: new Map(),
+      diagnoses: new Map(), failedJobsByRun: new Map() };
     let targets = options.targets;
     const payload = { results: [] };
     if (options.pr) {
@@ -277,9 +319,21 @@ async function main(argv, env) {
       payload.pr = `https://github.com/${pr.owner}/${pr.repo}/pull/${pr.number}`;
       payload.head = await github.head(pr);
       const { checks } = await github.commitChecks(pr, payload.head);
-      targets = checks.filter((check) => check.state === "failed").map((check) => targetForCheck(pr, check));
+      const failedChecks = checks.filter((check) => check.state === "failed");
+      const hasFailure = failedChecks.some((check) => check.detail !== "cancelled");
+      targets = failedChecks.filter((check) => !hasFailure || check.detail !== "cancelled").map((check) => targetForCheck(pr, check));
+      const depotJobs = targets.filter((target) => target.provider === "depot" && target.jobId && target.check.detail !== "cancelled");
+      // Distinct workflow dashboard URLs can point at jobs in the same run.
+      await mapConcurrent(depotJobs, CONCURRENCY, async (target) => {
+        const resolved = await collect([], () => getDepotRun(target, context.runs), null);
+        if (!resolved) return; // The target report will show the failed read.
+        const key = depotRunKey(target, resolved.run);
+        if (!context.failedJobsByRun.has(key)) context.failedJobsByRun.set(key, new Set());
+        context.failedJobsByRun.get(key).add(target.jobId);
+      });
     }
-    for (const target of targets) payload.results.push(await inspect(target, context));
+    payload.results = await mapConcurrent(targets, targets.every((target) => Boolean(target.jobId)) ? CONCURRENCY : 1,
+      (target) => inspect(target, context));
     if (options.json) console.log(JSON.stringify(payload, null, 2));
     else render(payload);
     return payload.results.some((result) => result.errors.length > 0) ? EXIT.queryFailed : 0;

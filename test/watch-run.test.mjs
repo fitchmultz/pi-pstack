@@ -603,6 +603,26 @@ test("reuses GitHub rate-limit backoff for primary and secondary limits", () => 
   assert.ok(runCalls[1].at - runCalls[0].at >= 950, `expected Retry-After wait, got ${runCalls[1].at - runCalls[0].at}ms`);
 });
 
+test("watch-run uses the repository timeout and repeats an unchanged wait after 300 seconds", () => {
+  const active = { run: makeRun({ status: "in_progress", conclusion: null }),
+    jobs: [makeJob("build", "in_progress")] };
+  const config = { ...CONFIG, "workos/tars": { timeoutSeconds: 370 } };
+  const timer = watchRun([active], { config, args: [RUN_URL] });
+  assert.equal(timer.code, 8, timer.out);
+  assert.match(timer.verdict[0], /^TIMEOUT: timed out after 370 s/);
+  const progress = timer.lines.filter((line) => line.includes("waiting on"));
+  assert.equal(progress.length, 2, timer.out);
+  assert.match(progress[0], /1 job active \(build\)$/);
+  const seconds = Number(/1 job active \(build\) \((\d+) s elapsed\)$/.exec(progress[1])?.[1]);
+  assert.ok(seconds >= 300 && seconds < 360, progress[1]);
+  const complete = { run: makeRun(), jobs: [makeJob("build", "completed", "success")] };
+  const unlimited = watchRun([...Array(7).fill(active), complete], {
+    config, args: [RUN_URL, "--timeout", "0"],
+  });
+  assert.equal(unlimited.code, 0, unlimited.out);
+  assert.equal(unlimited.sleeps.length, 7);
+});
+
 test("handles non-200 query errors, transient recovery, timeouts, --once, and bounded output", () => {
   // 5 consecutive HTTP 502 responses exhaust retries and exit 7.
   const fail502 = {
