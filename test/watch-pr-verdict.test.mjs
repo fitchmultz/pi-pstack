@@ -2013,6 +2013,7 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
 
   // Test 4 & Test 7a: CI green at 3 min (poll 4 = 180s) + Greptile stall ("5/5 on <olderSha>, not on this commit")
   // -> exits at 600s (not 3600s!) with UNKNOWN (exit 9), and logs a 300s heartbeat while waiting unchanged.
+  const wallStart = performance.now();
   const ciGreenAt3MinStale = watch(
     [
       { ...ciPending, comments: [greptileOn(OLD, "5/5")] }, // 0s
@@ -2022,9 +2023,13 @@ test("silent text-based reviewers (Greptile) enforce the 600s per-head stall cap
     ],
     { repo: "acme/app", args: ["--interval", "60", "--timeout", "3600"] },
   );
+  const wallSeconds = (performance.now() - wallStart) / 1000;
   assert.equal(ciGreenAt3MinStale.code, 9, ciGreenAt3MinStale.out);
   const totalSimulatedSeconds = ciGreenAt3MinStale.sleeps.reduce((sum, ms) => sum + ms, 0) / 1000;
-  assert.ok(totalSimulatedSeconds >= 599 && totalSimulatedSeconds <= 601, `expected ~600s wait, got ${totalSimulatedSeconds}s`);
+  assert.ok(
+    totalSimulatedSeconds + wallSeconds >= 600 && totalSimulatedSeconds <= 601,
+    `expected ~600s wait (sleeps=${totalSimulatedSeconds}s, wall=${wallSeconds}s)`,
+  );
   assert.match(
     verdict(ciGreenAt3MinStale)[0],
     /^UNKNOWN: Greptile: no review on abe04d4 after 60\d s \(timeout 600 s; 5\/5 on 11a9aa0, not on this commit\)$/,
