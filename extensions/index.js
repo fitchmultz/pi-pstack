@@ -82,7 +82,7 @@ async function fetchLatestUpstreamCommit(signal) {
 /** Replays the branch's recorded tool loadout (Pi docs/session-format.md) for one tool. */
 function removedOnBranch(ctx, name) {
   let removed = false;
-  for (const entry of ctx.sessionManager.getBranch()) {
+  for (const entry of ctx.sessionManager.getBranch(undefined, { images: "defer" })) {
     if (entry.type !== "message" || entry.message.role !== "system") continue;
     if (entry.message.toolsRemoved?.some((tool) => tool.name === name)) removed = true;
     if (entry.message.toolsAdded?.some((tool) => tool.name === name)) removed = false;
@@ -134,7 +134,7 @@ export default function piPstackExtension(pi) {
   };
   const restoreMode = (ctx) => {
     modeEnabled = false;
-    for (const entry of ctx.sessionManager.getBranch()) {
+    for (const entry of ctx.sessionManager.getBranch(undefined, { images: "defer" })) {
       if (entry.type === "custom" && entry.customType === "pstack-mode" &&
           typeof entry.data?.enabled === "boolean") {
         modeEnabled = entry.data.enabled;
