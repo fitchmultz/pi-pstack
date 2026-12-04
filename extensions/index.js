@@ -229,7 +229,7 @@ export default function piPstackExtension(pi) {
     promptSnippet: "Request a background text-only model opinion, not a tool-using review.",
     promptGuidelines: [
       "Call pstack_opinion directly for background work, then continue independent work. Its receipt is not the opinion. Pi delivers the answer automatically; stopping the session cancels pending opinions.",
-      "Use pstack_opinion with background:false when a script must await the answer. Nested callers must own background execution themselves. Official Pi and one-shot print/JSON sessions default to foreground.",
+      "Nested pstack_opinion calls (such as codemode), official Pi, and one-shot print/JSON sessions default to foreground; pass background:false when a direct call must await the answer.",
     ],
     parameters: Type.Object({
       model: Type.String({ description: "Exact configured provider/model ID. Pass thinking in the separate thinking field." }),
@@ -239,7 +239,7 @@ export default function piPstackExtension(pi) {
       question: Type.String({ description: "Question for the model." }),
       context: Type.Optional(Type.String({ description: "Explicit material the model should consider." })),
       background: Type.Optional(Type.Boolean({
-        description: "Default true in persistent Pi fork sessions. False waits for the answer. Background runs require a direct tool call and end with the session/process.",
+        description: "Default true for direct calls in persistent Pi fork sessions; false for nested calls and when awaiting the answer. Background runs require a direct tool call and end with the session/process.",
       })),
     }, { additionalProperties: false }),
     async execute(_id, params, signal, _onUpdate, ctx) {
@@ -269,7 +269,18 @@ export default function piPstackExtension(pi) {
       if (typeof ctx.runInBackground !== "function") {
         throw new Error("This Pi host has no background tool runs. Use background:false to wait for the opinion.");
       }
-      const runId = ctx.runInBackground("pstack-opinion", run);
+      let runId;
+      try {
+        runId = ctx.runInBackground("pstack-opinion", run);
+      } catch (error) {
+        const message = error instanceof Error ? error.message : "";
+        if (message.includes("only available to the model-issued tool call") ||
+            message.includes("not available in this context")) {
+          if (params.background === undefined) return run(signal);
+          throw new Error("Nested pstack_opinion calls cannot start background tool runs. Omit background or use background:false.");
+        }
+        throw error;
+      }
       return {
         content: [{ type: "text", text: `Opinion from ${params.model} started in the background. Run ${runId}. Continue independent work; Pi will deliver the answer automatically. Stopping, reloading, leaving the session branch, or exiting cancels it.` }],
         details: { runId, model: params.model, kind: "text-only opinion", background: true },
