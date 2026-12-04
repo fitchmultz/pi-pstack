@@ -20,7 +20,7 @@ Track one entry per phase before starting, using an available task list, a task-
 
 1. State the done predicate and the artifact or report the swarm must return.
 2. Choose the shape. Partition into slices, race N workers on identical briefs, or mix both. For a race or mixed shape, declare `first pass`, `rank all`, or `best-of` before spawning.
-3. Use the `swarm workers` choice from `~/.pi/agent/pstack-models.md` when configured and available; otherwise inherit the session model. For a model race, name each actual model up front. If the requested diversity is unavailable, report that limitation rather than inventing a model.
+3. Inherit the session model for workers unless the user or an explicit model configuration specifies another available model. For a model race, name each actual model up front. If the requested diversity is unavailable, report that limitation rather than inventing a model.
 4. Give each worker its own writable output when it writes. When workers verify or measure commits, each brief names the exact SHAs. A measurement brief also names the method (sample count, what one sample is, order). The worker records both in its result.
 
 ## Phase B: Execute

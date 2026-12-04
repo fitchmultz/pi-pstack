@@ -643,6 +643,53 @@ test("packed pstack loads and routes workflows with or without delegation", asyn
           }
         });
     });
+    await t.test("codemode runs pstack_opinion in the foreground by default and rejects explicit nested background", async () => {
+      const codemodeProbe = join(temp, "codemode-opinion-probe.mjs");
+      writeFileSync(codemodeProbe, `
+        import { fauxAssistantMessage, fauxProvider, fauxToolCall } from "@earendil-works/pi-ai";
+        export default function(pi) {
+          const main = fauxProvider({ provider: "pstack-codemode-main", models: [{ id: "native" }] });
+          const judge = fauxProvider({ provider: "pstack-codemode-judge", models: [{ id: "native", reasoning: true }] });
+          main.setResponses([
+            fauxAssistantMessage([fauxToolCall("codemode", {
+              code: [
+                'const answer = await tools.pstack_opinion({ model: "pstack-codemode-judge/native", thinking: "high", question: "Check nested call.", context: "Nested body." });',
+                'let nestedBgError = "none";',
+                'try {',
+                '  await tools.pstack_opinion({ model: "pstack-codemode-judge/native", question: "Should fail.", background: true });',
+                '} catch (err) {',
+                '  nestedBgError = err instanceof Error ? err.message : String(err);',
+                '}',
+                'text(JSON.stringify({ answer, nestedBgError }));',
+              ].join("\\n")
+            }, { id: "codemode-opinion-call" })], { stopReason: "toolUse" }),
+            fauxAssistantMessage("Codemode opinion completed."),
+          ]);
+          judge.setResponses([
+            (_context, options) => fauxAssistantMessage("Nested opinion ok. Reasoning: " + (options?.reasoning ?? "default")),
+          ]);
+          pi.registerProvider(main.provider);
+          pi.registerProvider(judge.provider);
+        }
+      `);
+      await withRpc(
+        cli,
+        [...args, "--tools", "read,bash,edit,write,codemode,pstack_opinion", "-e", codemodeProbe, "--provider", "pstack-codemode-main", "--model", "native"],
+        options,
+        async (request, events, waitForEvent) => {
+          const before = events.length;
+          assert.equal((await request({ type: "prompt", message: "Run codemode opinion." })).success, true);
+          assert.ok(await waitForEvent((event) => events.indexOf(event) >= before && event.type === "agent_settled"));
+          const end = events.slice(before).find((event) => event.type === "tool_execution_end" && event.toolCallId === "codemode-opinion-call");
+          assert.ok(end, JSON.stringify(events.slice(before)));
+          assert.equal(end.isError, false, JSON.stringify(end));
+          const output = end.result.content.map((part) => part.text ?? "").join("\n");
+          assert.match(output, /Nested opinion ok\. Reasoning: high/);
+          assert.match(output, /background:false|background tool runs/i);
+          assert.doesNotMatch(output, /only available to the model-issued tool call/);
+        },
+      );
+    });
     await t.test("each user-facing skill reaches Pi directly and through a nested read without delegation", async () => {
       const workflowSkills = expected.filter((name) => !name.startsWith("principle-"));
       const inlineProbe = join(temp, "inline-probe.mjs");
