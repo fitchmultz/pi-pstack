@@ -26,7 +26,6 @@ import {
   settingsFor,
 } from "./repo-config.mjs";
 import {
-  DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS,
   EXIT,
   assess,
   expectedChecks,
@@ -202,7 +201,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
     view.startHead = startHead ??= facts.head;
     const nowElapsed = elapsed();
     if (!headFirstSeenAt.has(facts.head)) headFirstSeenAt.set(facts.head, nowElapsed);
-    view.elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
+    const elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
 
     let ejectedMergeQueue = null;
     if (facts.mergeQueue) {
@@ -240,7 +239,7 @@ async function watch(pr, options, { settingsPath, settings, env }) {
       baseRef: facts.baseRef,
       checks,
       texts,
-      elapsedOnHead: view.elapsedOnHead,
+      elapsedOnHead,
       isDraft: facts.isDraft,
     });
     return view;
@@ -326,7 +325,6 @@ async function watch(pr, options, { settingsPath, settings, env }) {
         const deadlines = view.reviewers
           .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
           .map((reviewer) => firstSeen + reviewer.timeoutSeconds);
-        if (outcome.capMissingWorkflows) deadlines.push(firstSeen + DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS);
         if (deadlines.length) wake = Math.min(wake, Math.max(...deadlines));
       }
       await sleep(wake);

@@ -6828,7 +6828,7 @@ index 583fe48499c8f8f71bd2deef4228d1f0129c03c7..3437467331de58a0f302b977c940eaf0
  Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 diff --git a/skills/watch-pr/SKILL.md b/skills/watch-pr/SKILL.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..dcb694a4a5f6e1dea6787b850436ae79b8a79c92
+index 0000000000000000000000000000000000000000..c238c93e5229004a1ad6128716cb0c50e336b119
 --- /dev/null
 +++ b/skills/watch-pr/SKILL.md
 @@ -0,0 +1,193 @@
@@ -6865,7 +6865,7 @@ index 0000000000000000000000000000000000000000..dcb694a4a5f6e1dea6787b850436ae79
 +- **Sequencing rule:** never start `scripts/watch-pr.mjs` in the same parallel tool batch as `scripts/pr-threads.mjs` replies/resolutions or `gh pr comment` / review mutations. Always await the thread/comment mutation first, then start the watcher so its first poll cannot race ahead of the resolution and exit `3` on threads you were in the middle of resolving.
 +- While a watch is waiting, it logs each distinct waiting line immediately and emits a periodic heartbeat every 300 seconds (`(N s elapsed)`) when the waiting text is unchanged, so `output.log` distinguishes an active wait from a stalled process.
 +
-+For `github.com` reads, the watchers resolve the configured GitHub CLI's token once via `<cli> auth token --hostname github.com` (with ambient `GH_TOKEN`/`GITHUB_TOKEN` stripped) and use keep-alive `node:https`. Plain `gh` handles REST reads through `gh api` so a wrapper can choose the account for the repository. To use direct HTTPS for REST, configure an account-specific CLI such as `gh-work` or `gh-personal`. For GraphQL, configure the CLI for the account that can read the repository. Custom `GH_HOST` enterprise hosts, wrappers where token lookup fails, and all `pr-threads.mjs` mutations stay on the configured GitHub CLI. On a read's first HTTP `401` (or CLI exit 4), the watcher re-resolves the same configured account token once (discarding cached ETag responses if the token changed) and retries once before failing with auth diagnostics; mutations are never replayed. GitHub and Depot CLI calls time out after 60 seconds.
++For `github.com` reads, the watchers resolve the configured GitHub CLI's token once via `<cli> auth token --hostname github.com` (with ambient `GH_TOKEN`/`GITHUB_TOKEN` stripped) and use keep-alive `node:https`. Plain `gh` handles REST reads through `gh api` so a wrapper can choose the account for the repository. To use direct HTTPS for REST, configure an account-specific CLI such as `gh-work` or `gh-personal`. For GraphQL, configure the CLI for the account that can read the repository. Custom `GH_HOST` enterprise hosts, wrappers where token lookup fails, and all `pr-threads.mjs` mutations stay on the configured GitHub CLI. On a read's first HTTP `401` (or CLI exit 4), the watcher re-resolves the same configured account token once (discarding cached ETag responses if the token changed) and retries once before failing with auth diagnostics; mutations are never replayed. GitHub and Depot CLI calls share the 30-second request timeout (neither CLI sets an HTTP client response timeout).
 +
 +After a rate-limited read, the watcher uses a future reset or `Retry-After` instead of the ordinary polling interval. If that time has already passed, the watcher uses the ordinary interval to avoid retrying in a tight loop. Secondary limits without a deadline start with a wait of at least 60 seconds. Repeated secondary limits back off separately. These waits use no ordinary query retries and do not extend `--timeout`. With `--once`, the watcher reports the rate limit without waiting. Repeated single-page REST reads send `If-None-Match` with the previous response's ETag so unchanged GitHub responses return `304 Not Modified` without spending hourly REST quota.
 +
@@ -6897,7 +6897,7 @@ index 0000000000000000000000000000000000000000..dcb694a4a5f6e1dea6787b850436ae79
 +| 6 | `BLOCKED: ...` | Draft, closed, changes requested, behind the base branch, or GitHub requires an approving review. |
 +| 7 | `BLOCKED: GitHub query failed ...` | The watcher could not read GitHub. The block names the GitHub CLI it ran. |
 +| 8 | `BLOCKED: NAME did not sign off ...` | A required reviewer reported on this commit and did not pass. When a check-based reviewer fails or finishes skipped/neutral, its `reviewers:` line includes the check run link so you can inspect the Check Run summary even when no inline thread is open. |
-+| 9 | `UNKNOWN: ...` | The watcher cannot prove readiness. For example, a reviewer reached its per-head timeout or an expected workflow has no run. |
++| 9 | `UNKNOWN: ...` | The watcher cannot prove readiness — including when a configured reviewer reaches its per-head `timeoutSeconds` cap after other checks and reviewers have settled. |
 +| 64 | none | Wrong arguments or an invalid configuration file. The message is on stderr. |
 +
 +- The notice of a succeeded job has no output. Exit 0 always means `READY` or `MERGED`. To see the commit, read the block with `{"action":"status","id":"JOB_ID"}`.
@@ -6911,7 +6911,7 @@ index 0000000000000000000000000000000000000000..dcb694a4a5f6e1dea6787b850436ae79
 +
 +- **Checks.** It reads the check runs, commit statuses and workflow runs of the head commit. It does not read the pull request's check list, which omits runs that `workflow_dispatch` started. A workflow run that is not finished, or did not succeed, counts as a check even while it has no job. For a private repository on GitHub Free, the watcher uses classic branch protection when the rulesets endpoint says it requires GitHub Pro or a public repository.
 +- **Optional checks.** Named checks listed in `optionalChecks` in `watch-pr.json` (even on stacked branches without branch-protection rules) and non-required checks under `--required-checks-only` settle without blocking when `pending` or `cancelled`, and appear in the verdict summary as `optional (ignored)`. Explicit failures (`failure`, `timed_out`, etc.) still block with exit 4. Required status checks declared by branch protection/rulesets and configured reviewer checks (including `${check} (${baseRef})` stacked-PR names) are never ignored. If GitHub declares no required status checks for the base branch, `--required-checks-only` fails closed with `UNKNOWN` (exit 9).
-+- **Checks that have not started.** An expected PR workflow with no run becomes unknown after 300 seconds on the current head once no checks are still being waited on. Missing required status checks wait until the overall timeout unless a configured reviewer rule caps the wait. A workflow with a path or branch filter and no run is unknown unless another run of the same event exists on the commit. A commit with no checks and no expected check is unknown.
++- **Checks that have not started.** A commit with no failed and no pending check is not ready while an expected check is absent. Expected checks are the status checks that the base branch requires (which wait until the overall timeout unless a configured reviewer rule caps the wait) and each workflow that every push to the pull request starts (which also waits until the overall timeout so GitHub Actions event-queue delays do not turn valid PRs into `UNKNOWN`). A workflow with a path or branch filter and no run is unknown unless another run of the same event exists on the commit. A commit with no checks and no expected check is unknown.
 +- **Reviewers.** Only configured rules count. Check-based reviewers match `check` or `${check} (<baseRef>)`. An old-base cancellation is ignored only if the old check is not protected and a newer current-base check matches the same reviewer rule. Both checks must come from the same GitHub App outside Actions, or from the same workflow in distinct check suites. Other failures still block. Greptile’s excluded-author notice counts as `skipped (excluded author)`. A newer unscored Greptile status means the review is still in progress.
 +- **Merge queue.** When a pull request is queued in GitHub's merge queue (`mergeQueueEntry`), the watcher stays active (`waiting on <sha>: merge queue (#<pos>, <state> on <queueSha>)`) until the pull request merges (`MERGED`, exit `0`), the queue commit becomes `UNMERGEABLE` (exit `4`, listing failed checks on the queue commit), or GitHub ejects that commit from the merge queue before merging (exit `4` if queue-commit checks failed, else exit `6`).
 +- **Threads, PR comments, and merge state.** Every unresolved inline review thread blocks, and so does any **resolved** inline thread whose newest reply is from a non-author human reviewer or from a bot carrying a structured severity tag (such as `blocks · high` or a Greptile `P0`–`P3` badge), marked `[resolved, new reply]` with the latest reply's author, commit/timestamp context, severity, and snippet instead of the stale root comment. Polite bot confirmations without a severity tag do not re-surface resolved threads, and a later PR-author reply on that thread makes the newest comment the PR author's and clears the re-surfaced status automatically. The GraphQL query fetches both the root comment and the newest 20 replies (`rootComment` + `comments(last: 20)`) so long threads (>20 comments) preserve root metadata and always inspect the latest reply. The watcher also reads PR conversation comments in the same GraphQL query (paginating automatically when a PR has >100 comments) and blocks on unaddressed attributed review flags (such as Grok Bot `— Attributed to ...` / leading `Review flag` comments, even when posted under the PR author's login) until minimized as resolved (e.g. `pr-threads.mjs --resolve IC_...`), plus human reviewer comments from someone other than the PR author and bot comments carrying a structured severity tag until minimized or explicitly referenced (linked via `#issuecomment-<id>` / URL or quoted with `> ...`) by a later non-flag PR-author reply. Comments already consumed by a configured text reviewer rule (such as Greptile verdicts), automated bot linkback/summary comments (`<!-- linear-linkback -->`, `<!-- tars-review`, `<!-- pi-tars`), Greptile bot comments that start with `<!-- greptile-status -->`, and informational deploy bots (GraphQL `Bot` accounts without a severity tag) do not block. Each thread includes its short commit SHA (`head` vs `older`), author, `path:line`, parsed severity tag (`blocks`, `fix-if-cheap`, `next-action`, `critical`, `high`, `medium`, `low`, `nit`, `p0`–`p3`) when present, and concise snippet. Conflicts, a draft, requested changes and a head behind its base block.
@@ -7054,18 +7054,17 @@ index 0000000000000000000000000000000000000000..894cc58ce1d26c67ec091137a6857385
 +}
 diff --git a/skills/watch-pr/scripts/depot.mjs b/skills/watch-pr/scripts/depot.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..cf1f1ad6b0fe466c22fbc343293c885728f57179
+index 0000000000000000000000000000000000000000..41844efb11c31715a723910d69655568305e7cde
 --- /dev/null
 +++ b/skills/watch-pr/scripts/depot.mjs
-@@ -0,0 +1,82 @@
+@@ -0,0 +1,81 @@
 +import { execFile } from "node:child_process";
 +import { promisify } from "node:util";
++import { DEFAULT_REQUEST_TIMEOUT_MS } from "./gh-client.mjs";
 +
 +const exec = promisify(execFile);
 +
 +export class DepotError extends Error {}
-+const DEPOT_TIMEOUT_MS = 60_000;
-+const DEPOT_MAX_BUFFER_BYTES = 16 * 1024 * 1024;
 +
 +/** Depot emits both workflow IDs and run IDs under the /workflows/ dashboard path. */
 +export function parseDepotUrl(value) {
@@ -7081,11 +7080,11 @@ index 0000000000000000000000000000000000000000..cf1f1ad6b0fe466c22fbc343293c8857
 +  return { url: url.href, org, id, jobId, attemptId };
 +}
 +
-+export async function depotJson(org, args, { timeoutMs = DEPOT_TIMEOUT_MS, maxBuffer = DEPOT_MAX_BUFFER_BYTES } = {}) {
++export async function depotJson(org, args, { timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS } = {}) {
 +  const argv = ["ci", ...args, "--org", org, "--output", "json"];
 +  let stdout;
 +  try {
-+    ({ stdout } = await exec("depot", argv, { timeout: timeoutMs, maxBuffer }));
++    ({ stdout } = await exec("depot", argv, { timeout: timeoutMs }));
 +  } catch (error) {
 +    const detail = error.killed || error.signal === "SIGTERM" || error.code === "ETIMEDOUT"
 +      ? `timed out after ${timeoutMs} ms` : error.stderr?.trim() || error.message;
@@ -7142,10 +7141,10 @@ index 0000000000000000000000000000000000000000..cf1f1ad6b0fe466c22fbc343293c8857
 +}
 diff --git a/skills/watch-pr/scripts/gh-client.mjs b/skills/watch-pr/scripts/gh-client.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..443ec675f024d3196aaf2787a3db09f10a57e6e2
+index 0000000000000000000000000000000000000000..22c3e8fb3021693cf7c3853ccb552e03e657f4c7
 --- /dev/null
 +++ b/skills/watch-pr/scripts/gh-client.mjs
-@@ -0,0 +1,920 @@
+@@ -0,0 +1,924 @@
 +// Shared zero-dependency GitHub API client, environment sanitizer, and
 +// rate-limit backoff helpers for watch-pr tools (`watch-pr.mjs`, `pr-threads.mjs`,
 +// and `watch-run.mjs`).
@@ -7169,13 +7168,17 @@ index 0000000000000000000000000000000000000000..443ec675f024d3196aaf2787a3db09f1
 +/** Default and mandatory minimum polling interval (seconds) for GitHub API watchers. */
 +export const DEFAULT_INTERVAL_SECONDS = 60;
 +export const MIN_INTERVAL_SECONDS = 30;
-+export const DEFAULT_CLI_TIMEOUT_MS = 60_000;
++/**
++ * Per-request timeout (30s), shared with `gh` and `depot` subprocesses because
++ * both CLIs leave Go `http.Client.Timeout` unset (`cli/go-gh` `pkg/api/http_client.go:129`,
++ * `depot/cli` `pkg/api/api.go:173` + `pkg/api/dialer.go:25-27,47` 30s `DefaultHTTPDialer`).
++ */
++export const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 +export const RULESETS_PLAN_LIMIT = /upgrade to github pro|make this repository public/i;
 +const HEARTBEAT_SECONDS = 300;
 +/** Bounded in-memory ETag cache size per client instance (protects long-running watchers). */
 +const MAX_ETAG_CACHE_ENTRIES = 128;
 +const DEFAULT_API_BASE_URL = "https://api.github.com";
-+const DEFAULT_REQUEST_TIMEOUT_MS = 30_000;
 +const MAX_REDIRECTS = 5;
 +const USER_AGENT = "pi-pstack-watch-pr";
 +const GITHUB_API_VERSION = "2022-11-28";
@@ -7545,7 +7548,7 @@ index 0000000000000000000000000000000000000000..443ec675f024d3196aaf2787a3db09f1
 +  apiBaseUrl,
 +  agent: providedAgent,
 +  timeoutMs = DEFAULT_REQUEST_TIMEOUT_MS,
-+  cliTimeoutMs = DEFAULT_CLI_TIMEOUT_MS,
++  cliTimeoutMs = timeoutMs,
 +} = {}) {
 +  const baseUrl = new URL(apiBaseUrl ?? DEFAULT_API_BASE_URL);
 +  const baseHref = baseUrl.href.endsWith("/") ? baseUrl.href : `${baseUrl.href}/`;
@@ -9149,7 +9152,7 @@ index 0000000000000000000000000000000000000000..2e541ce7c334db6136540f91ca2e4de4
 +}
 diff --git a/skills/watch-pr/scripts/repo-config.mjs b/skills/watch-pr/scripts/repo-config.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..b3b7567c9779aacff79748eb2d351f46d25734d2
+index 0000000000000000000000000000000000000000..cd2e1e63a8b218bfd762df8421374e87ab134cc8
 --- /dev/null
 +++ b/skills/watch-pr/scripts/repo-config.mjs
 @@ -0,0 +1,214 @@
@@ -9322,9 +9325,9 @@ index 0000000000000000000000000000000000000000..b3b7567c9779aacff79748eb2d351f46
 +}
 +
 +/** Reads the `origin` remote URL of `cwd`, or returns `""` if unavailable. */
-+export function originRemote(cwd = process.cwd(), { timeoutMs = 10_000 } = {}) {
++export function originRemote(cwd = process.cwd()) {
 +  return new Promise((resolve) => {
-+    execFile("git", ["remote", "get-url", "origin"], { cwd, timeout: timeoutMs }, (error, stdout) => resolve(error ? "" : stdout.trim()));
++    execFile("git", ["remote", "get-url", "origin"], { cwd }, (error, stdout) => resolve(error ? "" : stdout.trim()));
 +  });
 +}
 +
@@ -10129,10 +10132,10 @@ index 0000000000000000000000000000000000000000..7ee236a8170f556b38b8f46425174fa4
 +}
 diff --git a/skills/watch-pr/scripts/verdict.mjs b/skills/watch-pr/scripts/verdict.mjs
 new file mode 100644
-index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625533bf5fa
+index 0000000000000000000000000000000000000000..9d2f5a1cd12176220ec385ad7152810645b3e8fb
 --- /dev/null
 +++ b/skills/watch-pr/scripts/verdict.mjs
-@@ -0,0 +1,596 @@
+@@ -0,0 +1,585 @@
 +// Turns one observation of a pull request into the merge-readiness verdict:
 +// what the watcher decides, and the short block it prints last.
 +
@@ -10157,7 +10160,6 @@ index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625
 +export const BLOCK_BYTES = 2048;
 +/** Characters of a review thread's first comment shown in the block. */
 +const THREAD_EXCERPT = 200;
-+export const DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS = 300;
 +
 +export const EXIT = {
 +  ready: 0,
@@ -10272,13 +10274,11 @@ index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625
 +  return expected;
 +}
 +
-+function missingWorkflowText(missingWorkflows) {
-+  return `no run of ${plural(missingWorkflows.length, "workflow")} (${some(missingWorkflows)})`;
-+}
-+
-+function missingText({ missingWorkflows, missingRequired }, { skipWorkflows = false } = {}) {
++function missingText({ missingWorkflows, missingRequired }, { requiredChecksOnly = false } = {}) {
 +  const parts = [];
-+  if (!skipWorkflows && missingWorkflows.length) parts.push(missingWorkflowText(missingWorkflows));
++  if (!requiredChecksOnly && missingWorkflows.length) {
++    parts.push(`no run of ${plural(missingWorkflows.length, "workflow")} (${some(missingWorkflows)})`);
++  }
 +  if (missingRequired.length) parts.push(`${plural(missingRequired.length, "required check")} not reported (${some(missingRequired)})`);
 +  return parts.join("; ");
 +}
@@ -10363,7 +10363,7 @@ index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625
 + * a few seconds after a push.
 + *
 + * @returns {{ kind: "merged" | "ready" | "blocked" | "unknown" | "waiting", exitCode?: number,
-+ *   reason?: string, waiting?: string[], onlyTimedWaits?: boolean, capMissingWorkflows?: boolean }}
++ *   reason?: string, waiting?: string[], onlyTimedWaits?: boolean }}
 + */
 +export function assess({
 +  facts,
@@ -10378,7 +10378,6 @@ index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625
 +  optionalChecks = [],
 +  textReviewerRules = [],
 +  requiredChecksOnly = false,
-+  elapsedOnHead = 0,
 +}, { firstLook }) {
 +  if (facts.state === "MERGED") return { kind: "merged", exitCode: EXIT.ready };
 +  if (facts.state === "CLOSED") return blocked(EXIT.mergeGate, "pull request is closed without a merge");
@@ -10479,11 +10478,8 @@ index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625
 +  if (pending) waiting.push(`${plural(pending, "check")} pending`);
 +  const activeMissingRequired = expected.missingRequired.filter((name) =>
 +    !allTimedOut(matchingReviewers({ name, workflow: null })));
-+  const missingWorkflowsCanTimeOut = !enforceRequiredOnly && expected.missingWorkflows.length > 0 &&
-+    pending === 0 && !facts.isDraft;
-+  const missingWorkflowsTimedOut = missingWorkflowsCanTimeOut && elapsedOnHead >= DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS;
 +  const missing = missingText({ ...expected, missingRequired: activeMissingRequired },
-+    { skipWorkflows: enforceRequiredOnly || missingWorkflowsTimedOut });
++    { requiredChecksOnly: enforceRequiredOnly });
 +  if (missing) waiting.push(missing);
 +  const mergeabilityUnknown = facts.mergeable === "UNKNOWN" || facts.mergeState === "UNKNOWN";
 +  if (mergeabilityUnknown) waiting.push("GitHub is still computing mergeability");
@@ -10496,16 +10492,13 @@ index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625
 +    waiting.push(`merge queue (${pos}${facts.mergeQueue.state ?? "queued"}${qSha})`);
 +  }
 +  if (waiting.length) {
-+    const onlyTimedWaits = !facts.isDraft && !uncappedCheck && activeMissingRequired.every((name) =>
-+      matchingReviewers({ name, workflow: null }).some((reviewer) => reviewer.timeoutSeconds !== undefined)) &&
++    const onlyTimedWaits = !facts.isDraft && !uncappedCheck &&
++      (enforceRequiredOnly || expected.missingWorkflows.length === 0) &&
++      activeMissingRequired.every((name) =>
++        matchingReviewers({ name, workflow: null }).some((reviewer) => reviewer.timeoutSeconds !== undefined)) &&
 +      !mergeabilityUnknown && !facts.mergeQueue &&
 +      reviewers.every((reviewer) => reviewer.state !== "pending" || reviewer.timeoutSeconds !== undefined);
-+    return {
-+      kind: "waiting",
-+      waiting,
-+      onlyTimedWaits,
-+      capMissingWorkflows: onlyTimedWaits && missingWorkflowsCanTimeOut && !missingWorkflowsTimedOut,
-+    };
++    return { kind: "waiting", waiting, onlyTimedWaits };
 +  }
 +  if (firstLook && absent.length) return { kind: "waiting", waiting: ["checks may not have registered yet"] };
 +
@@ -10515,7 +10508,6 @@ index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625
 +    return blocked(EXIT.mergeGate, "GitHub requires an approving review");
 +  }
 +  const unknown = [
-+    ...(missingWorkflowsTimedOut ? [`${missingWorkflowText(expected.missingWorkflows)} after ${Math.floor(elapsedOnHead)} s`] : []),
 +    ...(!enforceRequiredOnly ? expected.unreadable.map((name) => `cannot read the triggers of ${name}`) : []),
 +    ...absent,
 +    ...reviewers.filter((reviewer) => reviewer.state === "unknown").map((reviewer) => `${reviewer.name}: ${reviewer.text}`),
@@ -10543,7 +10535,7 @@ index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625
 +    return "expected checks: none declared (required by --required-checks-only)";
 +  }
 +  const enforceRequiredOnly = requiredChecksOnly && expected.required.length > 0;
-+  const missing = missingText(expected, { skipWorkflows: enforceRequiredOnly });
++  const missing = missingText(expected, { requiredChecksOnly: enforceRequiredOnly });
 +  if (missing) return `expected checks: not registered: ${missing}`;
 +  if (enforceRequiredOnly) {
 +    return `expected checks: all required present (${plural(expected.required.length, "required check")}; --required-checks-only)`;
@@ -10731,10 +10723,10 @@ index 0000000000000000000000000000000000000000..827edd02eb88b417b1d69f399c0ad625
 +}
 diff --git a/skills/watch-pr/scripts/watch-pr.mjs b/skills/watch-pr/scripts/watch-pr.mjs
 new file mode 100755
-index 0000000000000000000000000000000000000000..b2b11eab9ec132c927ff61905c04f1fa0db86625
+index 0000000000000000000000000000000000000000..5ee1131385350eecc4d8cb0254348b393e51a2dc
 --- /dev/null
 +++ b/skills/watch-pr/scripts/watch-pr.mjs
-@@ -0,0 +1,345 @@
+@@ -0,0 +1,343 @@
 +#!/usr/bin/env node
 +// Waits until one pull request is ready to merge or blocked, then prints a
 +// short verdict as the last output. See ../SKILL.md for the verdict and exit codes.
@@ -10763,7 +10755,6 @@ index 0000000000000000000000000000000000000000..b2b11eab9ec132c927ff61905c04f1fa
 +  settingsFor,
 +} from "./repo-config.mjs";
 +import {
-+  DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS,
 +  EXIT,
 +  assess,
 +  expectedChecks,
@@ -10939,7 +10930,7 @@ index 0000000000000000000000000000000000000000..b2b11eab9ec132c927ff61905c04f1fa
 +    view.startHead = startHead ??= facts.head;
 +    const nowElapsed = elapsed();
 +    if (!headFirstSeenAt.has(facts.head)) headFirstSeenAt.set(facts.head, nowElapsed);
-+    view.elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
++    const elapsedOnHead = Math.max(0, nowElapsed - headFirstSeenAt.get(facts.head));
 +
 +    let ejectedMergeQueue = null;
 +    if (facts.mergeQueue) {
@@ -10977,7 +10968,7 @@ index 0000000000000000000000000000000000000000..b2b11eab9ec132c927ff61905c04f1fa
 +      baseRef: facts.baseRef,
 +      checks,
 +      texts,
-+      elapsedOnHead: view.elapsedOnHead,
++      elapsedOnHead,
 +      isDraft: facts.isDraft,
 +    });
 +    return view;
@@ -11063,7 +11054,6 @@ index 0000000000000000000000000000000000000000..b2b11eab9ec132c927ff61905c04f1fa
 +        const deadlines = view.reviewers
 +          .filter((reviewer) => reviewer.state === "pending" && reviewer.timeoutSeconds !== undefined)
 +          .map((reviewer) => firstSeen + reviewer.timeoutSeconds);
-+        if (outcome.capMissingWorkflows) deadlines.push(firstSeen + DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS);
 +        if (deadlines.length) wake = Math.min(wake, Math.max(...deadlines));
 +      }
 +      await sleep(wake);

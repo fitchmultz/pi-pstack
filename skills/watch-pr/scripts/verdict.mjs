@@ -22,7 +22,6 @@ export const BLOCK_LINES = 20;
 export const BLOCK_BYTES = 2048;
 /** Characters of a review thread's first comment shown in the block. */
 const THREAD_EXCERPT = 200;
-export const DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS = 300;
 
 export const EXIT = {
   ready: 0,
@@ -137,13 +136,11 @@ export function expectedChecks({ files, baseRef, runs, required, checks }) {
   return expected;
 }
 
-function missingWorkflowText(missingWorkflows) {
-  return `no run of ${plural(missingWorkflows.length, "workflow")} (${some(missingWorkflows)})`;
-}
-
-function missingText({ missingWorkflows, missingRequired }, { skipWorkflows = false } = {}) {
+function missingText({ missingWorkflows, missingRequired }, { requiredChecksOnly = false } = {}) {
   const parts = [];
-  if (!skipWorkflows && missingWorkflows.length) parts.push(missingWorkflowText(missingWorkflows));
+  if (!requiredChecksOnly && missingWorkflows.length) {
+    parts.push(`no run of ${plural(missingWorkflows.length, "workflow")} (${some(missingWorkflows)})`);
+  }
   if (missingRequired.length) parts.push(`${plural(missingRequired.length, "required check")} not reported (${some(missingRequired)})`);
   return parts.join("; ");
 }
@@ -228,7 +225,7 @@ const blocked = (exitCode, reason) => ({ kind: "blocked", exitCode, reason });
  * a few seconds after a push.
  *
  * @returns {{ kind: "merged" | "ready" | "blocked" | "unknown" | "waiting", exitCode?: number,
- *   reason?: string, waiting?: string[], onlyTimedWaits?: boolean, capMissingWorkflows?: boolean }}
+ *   reason?: string, waiting?: string[], onlyTimedWaits?: boolean }}
  */
 export function assess({
   facts,
@@ -243,7 +240,6 @@ export function assess({
   optionalChecks = [],
   textReviewerRules = [],
   requiredChecksOnly = false,
-  elapsedOnHead = 0,
 }, { firstLook }) {
   if (facts.state === "MERGED") return { kind: "merged", exitCode: EXIT.ready };
   if (facts.state === "CLOSED") return blocked(EXIT.mergeGate, "pull request is closed without a merge");
@@ -344,11 +340,8 @@ export function assess({
   if (pending) waiting.push(`${plural(pending, "check")} pending`);
   const activeMissingRequired = expected.missingRequired.filter((name) =>
     !allTimedOut(matchingReviewers({ name, workflow: null })));
-  const missingWorkflowsCanTimeOut = !enforceRequiredOnly && expected.missingWorkflows.length > 0 &&
-    pending === 0 && !facts.isDraft;
-  const missingWorkflowsTimedOut = missingWorkflowsCanTimeOut && elapsedOnHead >= DEFAULT_MISSING_WORKFLOW_TIMEOUT_SECONDS;
   const missing = missingText({ ...expected, missingRequired: activeMissingRequired },
-    { skipWorkflows: enforceRequiredOnly || missingWorkflowsTimedOut });
+    { requiredChecksOnly: enforceRequiredOnly });
   if (missing) waiting.push(missing);
   const mergeabilityUnknown = facts.mergeable === "UNKNOWN" || facts.mergeState === "UNKNOWN";
   if (mergeabilityUnknown) waiting.push("GitHub is still computing mergeability");
@@ -361,16 +354,13 @@ export function assess({
     waiting.push(`merge queue (${pos}${facts.mergeQueue.state ?? "queued"}${qSha})`);
   }
   if (waiting.length) {
-    const onlyTimedWaits = !facts.isDraft && !uncappedCheck && activeMissingRequired.every((name) =>
-      matchingReviewers({ name, workflow: null }).some((reviewer) => reviewer.timeoutSeconds !== undefined)) &&
+    const onlyTimedWaits = !facts.isDraft && !uncappedCheck &&
+      (enforceRequiredOnly || expected.missingWorkflows.length === 0) &&
+      activeMissingRequired.every((name) =>
+        matchingReviewers({ name, workflow: null }).some((reviewer) => reviewer.timeoutSeconds !== undefined)) &&
       !mergeabilityUnknown && !facts.mergeQueue &&
       reviewers.every((reviewer) => reviewer.state !== "pending" || reviewer.timeoutSeconds !== undefined);
-    return {
-      kind: "waiting",
-      waiting,
-      onlyTimedWaits,
-      capMissingWorkflows: onlyTimedWaits && missingWorkflowsCanTimeOut && !missingWorkflowsTimedOut,
-    };
+    return { kind: "waiting", waiting, onlyTimedWaits };
   }
   if (firstLook && absent.length) return { kind: "waiting", waiting: ["checks may not have registered yet"] };
 
@@ -380,7 +370,6 @@ export function assess({
     return blocked(EXIT.mergeGate, "GitHub requires an approving review");
   }
   const unknown = [
-    ...(missingWorkflowsTimedOut ? [`${missingWorkflowText(expected.missingWorkflows)} after ${Math.floor(elapsedOnHead)} s`] : []),
     ...(!enforceRequiredOnly ? expected.unreadable.map((name) => `cannot read the triggers of ${name}`) : []),
     ...absent,
     ...reviewers.filter((reviewer) => reviewer.state === "unknown").map((reviewer) => `${reviewer.name}: ${reviewer.text}`),
@@ -408,7 +397,7 @@ function expectedLine(expected, { requiredChecksOnly = false } = {}) {
     return "expected checks: none declared (required by --required-checks-only)";
   }
   const enforceRequiredOnly = requiredChecksOnly && expected.required.length > 0;
-  const missing = missingText(expected, { skipWorkflows: enforceRequiredOnly });
+  const missing = missingText(expected, { requiredChecksOnly: enforceRequiredOnly });
   if (missing) return `expected checks: not registered: ${missing}`;
   if (enforceRequiredOnly) {
     return `expected checks: all required present (${plural(expected.required.length, "required check")}; --required-checks-only)`;

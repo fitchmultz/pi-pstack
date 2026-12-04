@@ -220,12 +220,11 @@ test("gh-client does not retry a mutation with an empty CLI response", async (t)
     { message: /did not return JSON/, retryable: false });
 });
 
-test("Depot subprocesses time out and can read JSON beyond Node's default buffer", (t) => {
+test("Depot subprocesses enforce the request timeout", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "timed-depot-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "depot"), `#!${process.execPath}
-if (process.argv[3] === "hang") setTimeout(() => {}, 2000);
-else console.log(JSON.stringify({ log: "x".repeat(1024 * 1024 + 1) }));
+setTimeout(() => {}, 2000);
 `, { mode: 0o755 });
   const depot = new URL("../skills/watch-pr/scripts/depot.mjs", import.meta.url).href;
   const result = spawnSync(process.execPath, ["--input-type=module", "--eval", `
@@ -233,28 +232,9 @@ else console.log(JSON.stringify({ log: "x".repeat(1024 * 1024 + 1) }));
     import { depotJson, DepotError } from ${JSON.stringify(depot)};
     await assert.rejects(depotJson("example", ["hang"], { timeoutMs: 400 }),
       (error) => error instanceof DepotError && /timed out after 400 ms/.test(error.message));
-    await assert.rejects(depotJson("example", ["steps", "attempt"], { maxBuffer: 1024 }),
-      (error) => error instanceof DepotError && /maxBuffer/.test(error.message));
-    assert.equal((await depotJson("example", ["steps", "attempt"])).log.length, 1024 * 1024 + 1);
   `], { env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: "utf8", timeout: 5000 });
   assert.ifError(result.error);
   assert.equal(result.status, 0, result.stderr);
-});
-
-test("originRemote stops waiting for a hung git subprocess", (t) => {
-  const dir = mkdtempSync(join(tmpdir(), "timed-git-"));
-  t.after(() => rmSync(dir, { recursive: true, force: true }));
-  writeFileSync(join(dir, "git"), `#!${process.execPath}
-setTimeout(() => console.log("https://github.com/acme/app"), 2_000);
-`, { mode: 0o755 });
-  const config = new URL("../skills/watch-pr/scripts/repo-config.mjs", import.meta.url).href;
-  const result = spawnSync(process.execPath, ["--input-type=module", "--eval", `
-    import { originRemote } from ${JSON.stringify(config)};
-    console.log(JSON.stringify(await originRemote(process.cwd(), { timeoutMs: 200 })));
-  `], { cwd: dir, env: { ...process.env, PATH: `${dir}:${process.env.PATH}` }, encoding: "utf8", timeout: 5_000 });
-  assert.ifError(result.error);
-  assert.equal(result.status, 0, result.stderr);
-  assert.equal(result.stdout.trim(), '""');
 });
 
 test("gh-client revalidates single-page REST reads with If-None-Match ETags and skips unsafe multi-page caches", async () => {

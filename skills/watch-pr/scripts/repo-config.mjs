@@ -167,9 +167,9 @@ export function resolveGitHubCli(settings, { env = process.env, settingsPath = c
 }
 
 /** Reads the `origin` remote URL of `cwd`, or returns `""` if unavailable. */
-export function originRemote(cwd = process.cwd(), { timeoutMs = 10_000 } = {}) {
+export function originRemote(cwd = process.cwd()) {
   return new Promise((resolve) => {
-    execFile("git", ["remote", "get-url", "origin"], { cwd, timeout: timeoutMs }, (error, stdout) => resolve(error ? "" : stdout.trim()));
+    execFile("git", ["remote", "get-url", "origin"], { cwd }, (error, stdout) => resolve(error ? "" : stdout.trim()));
   });
 }
 
