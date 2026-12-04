@@ -6375,7 +6375,7 @@ index 852aab0340246c0d0dfd59ea6be962ce40a31272..b00add9ea85fdef6cbf5e26a6340e28f
  
  - **Brand semantic primitives.** If two arguments share a primitive type but mean different things, give each its own type. Validate once at creation.
 diff --git a/skills/recall/SKILL.md b/skills/recall/SKILL.md
-index a4ce69d2516715d7205867072d3e00d399fb3419..0f4ffdb1a546d27d6afc73ebd11f4cf700ccd184 100644
+index a4ce69d2516715d7205867072d3e00d399fb3419..b414f0222eb2646fc3fe60f46f2b772ef4944417 100644
 --- a/skills/recall/SKILL.md
 +++ b/skills/recall/SKILL.md
 @@ -1,23 +1,24 @@
@@ -6397,7 +6397,7 @@ index a4ce69d2516715d7205867072d3e00d399fb3419..0f4ffdb1a546d27d6afc73ebd11f4cf7
  Your context lives in two records. Your own chat history holds what you did and decided. The shared record holds everything that happened around the same code under other names: the symptoms users keep reporting, the fixes that shipped and got reverted, the errors still firing in prod. That second record lives in source control, the issue tracker, chat and issue channels, long-form docs, and error tracking. A feature with a long bug tail keeps most of its story there, so don't reconstruct it from your transcripts alone.
  
 -Transcripts live at `~/.cursor/projects/<slug>/agent-transcripts/<uuid>/<uuid>.jsonl`, where `<slug>` is the workspace path with the leading slash dropped and each "/" turned into "-" (so `/Users/you/proj` becomes `Users-you-proj`). Every line is one chat message.
-+Use Pi's advertised `history` and `notes` tools when present for the current session, and `session_finder` (loaded via `tool_search` or called from `codemode` when available) to search and inspect prior local sessions across working directories and child runs before falling back to the current session's supplied path or explicitly selected workspace journals under `${PI_CODING_AGENT_DIR:-~/.pi/agent}/sessions/`. Never read unrelated workspace histories without authorization. If history is unavailable, use the current conversation and live state and disclose the gap.
++Use Pi's advertised `history` and `notes` tools when present for the current session, and `session_finder` from `fitchmultz/pi-session-finder` (or another advertised session-search tool loaded via `tool_search` or called from `codemode`, when available) to search and inspect prior local sessions across working directories and child runs before falling back to the current session's supplied path or explicitly selected workspace journals under `${PI_CODING_AGENT_DIR:-~/.pi/agent}/sessions/`. Never read unrelated workspace histories without authorization. If history is unavailable, use the current conversation and live state and disclose the gap.
  
  1. Classify, then route. One specific prior chat to resume is the `session-pickup` playbook, not this. Turning habits into a durable skill is `automate-me`. A human-readable summary of your work is a different task. Recall loads working context across recent chats before you act. If the user already gave you a full state capsule (paths, branch, the change), use it and skip the mining.
 -2. Lock the scope before searching. Pin the window ("recent" is a real range, default the last 7 days), the topic if named, and the workspace (default the active one. Never read another project's transcripts without being asked). State the scope back. Never quietly turn "all" into "recent N".

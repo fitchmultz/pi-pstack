@@ -554,11 +554,13 @@ test("packed pstack loads and routes workflows with or without delegation", asyn
             }
           });
           pi.registerCommand("opinion-prepare", { handler: async (kind, ctx) => {
+            const callId = kind === "slash" ? "call_abc|fc_123/456==" : "async-" + kind;
             main.appendResponses([
               fauxAssistantMessage([fauxToolCall("pstack_opinion", {
                 model: "pstack-async-judge/native", thinking: "max",
-                question: "Review this.", context: "Supplied material."
-              }, { id: "async-" + kind })], { stopReason: "toolUse" }),
+                question: "Review this.", context: "Supplied material.",
+                ...(kind === "slash" ? { background: true } : {})
+              }, { id: callId })], { stopReason: "toolUse" }),
               fauxAssistantMessage("Main continued while the opinion was pending."),
               ...(kind === "cancel" ? [] : [fauxAssistantMessage("Opinion delivered.")])
             ]);
@@ -591,7 +593,8 @@ test("packed pstack loads and routes workflows with or without delegation", asyn
             t.skip("This host has no native background tool runs; foreground opinions are checked separately.");
             return;
           }
-          for (const kind of ["success", "error", "cancel"]) {
+          for (const kind of ["success", "slash", "error", "cancel"]) {
+            const callId = kind === "slash" ? "call_abc|fc_123/456==" : `async-${kind}`;
             assert.equal((await request({ type: "prompt", message: `/opinion-prepare ${kind}` })).success, true);
             const before = events.length;
             assert.equal((await request({ type: "prompt", message: "Ask for an opinion." })).success, true);
@@ -605,9 +608,9 @@ test("packed pstack loads and routes workflows with or without delegation", asyn
               ]);
               assert.ok(settled, "Main must continue before the pending opinion is released");
               const receipt = events.slice(before).find((event) =>
-                event.type === "tool_execution_end" && event.toolCallId === `async-${kind}`);
+                event.type === "tool_execution_end" && event.toolCallId === callId);
               assert.equal(receipt.isError, false, JSON.stringify(receipt));
-              assert.equal(receipt.result.details.runId, `async-${kind}`);
+              assert.equal(receipt.result.details.runId, callId);
               assert.equal(receipt.result.usage, undefined);
               assert.ok(!events.slice(before).some((event) => event.message?.customType === "pstack-opinion"));
               const continued = events.slice(before).find((event) => event.type === "message_end" &&
@@ -622,7 +625,7 @@ test("packed pstack loads and routes workflows with or without delegation", asyn
                 assert.equal((await request({ type: "prompt", message: "/opinion-release" })).success, true);
                 const completion = await waitForEvent((event) => events.indexOf(event) >= before &&
                   event.type === "message_end" && event.message.customType === "pstack-opinion");
-                assert.equal(completion.message.details.runId, `async-${kind}`);
+                assert.equal(completion.message.details.runId, callId);
                 assert.equal(completion.message.details.isError, kind === "error");
                 assert.match(completion.message.content.map((part) => part.text).join(""),
                   kind === "error" ? /Judge failed/ : /Opinion answer.*Reasoning: max/);
@@ -631,10 +634,10 @@ test("packed pstack loads and routes workflows with or without delegation", asyn
               }
               const entries = (await request({ type: "get_entries" })).data.entries;
               assert.equal(entries.filter((entry) => entry.type === "custom_message" &&
-                entry.customType === "pstack-opinion" && entry.details.runId === `async-${kind}`).length,
+                entry.customType === "pstack-opinion" && entry.details.runId === callId).length,
               kind === "cancel" ? 0 : 1);
               const usage = entries.filter((entry) => entry.type === "usage" && entry.kind === "pstack-opinion");
-              assert.equal(usage.length, ["success", "error", "cancel"].indexOf(kind) + 1);
+              assert.equal(usage.length, ["success", "slash", "error", "cancel"].indexOf(kind) + 1);
               if (kind !== "cancel") assert.ok(usage.at(-1).usage.totalTokens > 0);
             } finally {
               clearTimeout(watchdog);

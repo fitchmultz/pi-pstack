@@ -242,7 +242,7 @@ export default function piPstackExtension(pi) {
         description: "Default true for direct calls in persistent Pi fork sessions; false for nested calls and when awaiting the answer. Background runs require a direct tool call and end with the session/process.",
       })),
     }, { additionalProperties: false }),
-    async execute(toolCallId, params, signal, _onUpdate, ctx) {
+    async execute(_id, params, signal, _onUpdate, ctx) {
       signal?.throwIfAborted();
       const separator = params.model.indexOf("/");
       if (separator <= 0 || separator === params.model.length - 1) throw new Error("Use a configured provider/model ID.");
@@ -263,13 +263,9 @@ export default function piPstackExtension(pi) {
         return { content: [{ type: "text", text: `Text-only opinion from ${params.model} (${response.stopReason}):\n${text}` }],
           details, usage: response.usage };
       };
-      const nested = typeof toolCallId === "string" && toolCallId.includes("/");
       const background = params.background ??
-        (!nested && typeof ctx.runInBackground === "function" && (ctx.mode === "tui" || ctx.mode === "rpc"));
+        (typeof ctx.runInBackground === "function" && (ctx.mode === "tui" || ctx.mode === "rpc"));
       if (!background) return run(signal);
-      if (nested) {
-        throw new Error("Nested pstack_opinion calls cannot start background tool runs. Omit background or use background:false.");
-      }
       if (typeof ctx.runInBackground !== "function") {
         throw new Error("This Pi host has no background tool runs. Use background:false to wait for the opinion.");
       }
@@ -281,7 +277,7 @@ export default function piPstackExtension(pi) {
         if (message.includes("only available to the model-issued tool call") ||
             message.includes("not available in this context")) {
           if (params.background === undefined) return run(signal);
-          throw new Error("Background tool runs require a direct model-issued tool call. Omit background or use background:false.");
+          throw new Error("Nested pstack_opinion calls cannot start background tool runs. Omit background or use background:false.");
         }
         throw error;
       }

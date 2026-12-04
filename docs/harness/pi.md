@@ -102,7 +102,7 @@ Pi model IDs are `provider/model`, with `:effort` where the selected delegation 
 | `.cursor/skills/`, `~/.cursor/skills/` | `.pi/skills/`, `~/.pi/agent/skills/` |
 | `~/.cursor/plugins/`, `.cursor-plugin/plugin.json` | The actual loaded package root and `package.json`. Do not assume a git install location. |
 | `.cursor/rules/*.mdc`, always-applied rules | `AGENTS.md` for project policy; `~/.pi/agent/pstack-models.md` for optional model choices. |
-| Transcripts in `~/.cursor/projects/<slug>/agent-transcripts/` | Use `history` / `notes` for the current session and `session_finder` (via `tool_search` or `codemode`) for prior local sessions when available; otherwise use the current session's provided path or an explicitly selected workspace's session JSONL under `${PI_CODING_AGENT_DIR:-~/.pi/agent}/sessions/`. Do not search unrelated workspaces or private chats. Without a transcript, use a tight digest of this conversation and disclose the gap. |
+| Transcripts in `~/.cursor/projects/<slug>/agent-transcripts/` | Use `history` / `notes` for the current session and `session_finder` from `fitchmultz/pi-session-finder` (or another advertised session-search tool via `tool_search` or `codemode`) for prior local sessions when available; otherwise use the current session's provided path or an explicitly selected workspace's session JSONL under `${PI_CODING_AGENT_DIR:-~/.pi/agent}/sessions/`. Do not search unrelated workspaces or private chats. Without a transcript, use a tight digest of this conversation and disclose the gap. |
 
 ## Cursor-only features and the Pi bot
 
