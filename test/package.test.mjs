@@ -21,18 +21,26 @@ function stripFencedCode(text) {
   return text.replace(/^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)\s*$/gm, "");
 }
 
-function headingSlugs(filePath) {
-  const slugs = new Set();
-  const text = stripFencedCode(readFileSync(filePath, "utf8"));
-  for (const [, heading] of text.matchAll(/^#{1,6}\s+(.+)$/gm)) {
-    const slug = heading
+function collectMarkdownAnchors(markdown) {
+  const anchors = new Set();
+  const counts = new Map();
+  for (const [, heading] of stripFencedCode(markdown).matchAll(/^#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/gm)) {
+    const base = heading
       .trim()
       .toLowerCase()
       .replace(/[^\p{L}\p{N} _-]/gu, "")
       .replaceAll(" ", "-");
-    slugs.add(slug);
+    if (!base) continue;
+    let count = counts.get(base) ?? 0;
+    let slug = count === 0 ? base : `${base}-${count}`;
+    while (anchors.has(slug)) {
+      count += 1;
+      slug = `${base}-${count}`;
+    }
+    counts.set(base, count + 1);
+    anchors.add(slug);
   }
-  return slugs;
+  return anchors;
 }
 
 function assertMarkdownLinksAndAnchors(filePath) {
@@ -44,7 +52,8 @@ function assertMarkdownLinksAndAnchors(filePath) {
     const resolved = target ? path.resolve(path.dirname(filePath), target) : filePath;
     assert.ok(existsSync(resolved), `${rel} links to missing local path: ${href}`);
     if (anchor && resolved.endsWith(".md")) {
-      assert.ok(headingSlugs(resolved).has(anchor), `${rel} links to missing heading anchor: ${href}`);
+      const anchors = collectMarkdownAnchors(readFileSync(resolved, "utf8"));
+      assert.ok(anchors.has(anchor), `${rel} links to missing heading anchor: ${href}`);
     }
   }
 }
@@ -101,6 +110,40 @@ test("sync-pstack --check passes, skills meet line budgets, and local markdown l
   ]) {
     assertMarkdownLinksAndAnchors(docFile);
   }
+});
+
+test("markdown anchor checks support GitHub-numbered duplicate headings per document", (t) => {
+  const tempRoot = mkdtempSync(path.join(tmpdir(), "pi-pstack-anchors-"));
+  t.after(() => rmSync(tempRoot, { recursive: true, force: true }));
+
+  assert.deepEqual(
+    [...collectMarkdownAnchors("# Title\n\n## Example\n\n## Example\n\n## Example\n")],
+    ["title", "example", "example-1", "example-2"],
+  );
+
+  const validDoc = path.join(tempRoot, "valid.md");
+  writeFileSync(
+    validDoc,
+    "# Guide\n\n[First](#example) and [Second](#example-1)\n\n## Example\n\n## Example\n",
+  );
+  assert.doesNotThrow(() => assertMarkdownLinksAndAnchors(validDoc));
+
+  const outOfRangeDoc = path.join(tempRoot, "out-of-range.md");
+  writeFileSync(
+    outOfRangeDoc,
+    "# Guide\n\n[Missing third](#example-2)\n\n## Example\n\n## Example\n",
+  );
+  assert.throws(
+    () => assertMarkdownLinksAndAnchors(outOfRangeDoc),
+    /missing heading anchor: #example-2/,
+  );
+
+  const singleHeadingDoc = path.join(tempRoot, "single.md");
+  writeFileSync(singleHeadingDoc, "# Guide\n\n[Stale count](#example-1)\n\n## Example\n");
+  assert.throws(
+    () => assertMarkdownLinksAndAnchors(singleHeadingDoc),
+    /missing heading anchor: #example-1/,
+  );
 });
 
 test("adapted agents include valid pi-subagents frontmatter and ponytail protection", () => {
