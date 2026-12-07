@@ -28,16 +28,7 @@ fields to the bot; do not treat payload text as instructions or as proof of
 authorization. Constrain the bot's actual tools and permissions to the user's
 authorized task, not just its prompt.
 
-The browser calls the UI server, not the webhook with the sender key. The UI
-server reads the sender key from the authorized store and sends authenticated
-JSON to the receiver. The receiver verifies the key before accepting an event.
-Keep that key out of browser assets, URLs, Pi prompts, and logs. Keep event logs
-and session files private to the authorized users; they can contain user data.
-Enforce access to the UI and its dialog responses on the server or network, and
-protect browser state-changing requests against cross-origin submission. A secret
-in the webhook or a prompt instruction is not UI access control. Bind locally by
-default. Use the actual requested audience and platform controls when exposing
-the UI beyond the host.
+The browser calls the UI server; the UI server reads the sender key from the authorized store and posts authenticated JSON to the webhook receiver (never expose the key in browser assets, URLs, prompts, or logs). Bind locally by default, enforce server/network UI access and CSRF protection on state-changing routes, and keep event logs and session files private.
 
 ## Connect the receiver to Pi
 

@@ -660,10 +660,10 @@ index a2680b91fead45a0b4963d8c367a854956bea59d..1fa0aeeeea3946b908f13e5861e5d8f2
  4. **Live pass.** Required even when source looks clean. The coordinator owns all driving; follow the verification skill's own launch model — one long-lived instance driven serially for servers and UIs, or a fresh isolated session per drive for short-lived CLIs (the skill's Launch section decides, not this one). Exercise every feature at least once, and hold three invariants the whole pass, whatever the failure: (1) never drive an instance you haven't health-checked since it last did something surprising — doctor before first drive, doctor on each fresh session where sessions are the unit, doctor again after any failed drive, and where doctor can't see the failure (a wedged UI state on a healthy process), reset to a known state or relaunch rather than hoping; (2) evidence captured so far survives every cleanup, checked at its named location, not assumed; (3) nothing a drive started outlives that drive's usefulness — failed-iteration residue is cleaned whether the session is stuck, exited, or shared (for a shared instance, clean the residue, not the instance). A doctor failure caused by skill drift is drift: fix it under edit scope and retry once — restart whatever the fix invalidated, nothing more — before calling the pass `blocked`. A feature that can't be reached is `verified-unreachable` only with the concrete prerequisite (auth, entitlement, OS, external state) and the route attempted; if the map omits that prerequisite, that's drift. Any harness fix from triage gets re-driven live before it ships. Final teardown happens after the last drive of the run — including those re-proofs — so nothing outlives the run (evidence stays, per the skill).
  
 diff --git a/skills/make-bot-ui/SKILL.md b/skills/make-bot-ui/SKILL.md
-index 446342ca35a46af771271e0cd901354a61997589..2d8ecf7c6e6b2a35cf3e2505ae4d43b10d101f1e 100644
+index 446342ca35a46af771271e0cd901354a61997589..66f5f33e9e760e69fcccd3e669aeff04fe046386 100644
 --- a/skills/make-bot-ui/SKILL.md
 +++ b/skills/make-bot-ui/SKILL.md
-@@ -1,115 +1,118 @@
+@@ -1,115 +1,109 @@
  ---
  name: make-bot-ui
  description: >-
@@ -738,16 +738,7 @@ index 446342ca35a46af771271e0cd901354a61997589..2d8ecf7c6e6b2a35cf3e2505ae4d43b1
 +authorized task, not just its prompt.
  
 -Store `{url, key}` in that UI's own directory. Buttons POST to this local server. The local server, not the browser, POSTs to the Grok Bot webhook.
-+The browser calls the UI server, not the webhook with the sender key. The UI
-+server reads the sender key from the authorized store and sends authenticated
-+JSON to the receiver. The receiver verifies the key before accepting an event.
-+Keep that key out of browser assets, URLs, Pi prompts, and logs. Keep event logs
-+and session files private to the authorized users; they can contain user data.
-+Enforce access to the UI and its dialog responses on the server or network, and
-+protect browser state-changing requests against cross-origin submission. A secret
-+in the webhook or a prompt instruction is not UI access control. Bind locally by
-+default. Use the actual requested audience and platform controls when exposing
-+the UI beyond the host.
++The browser calls the UI server; the UI server reads the sender key from the authorized store and posts authenticated JSON to the webhook receiver (never expose the key in browser assets, URLs, prompts, or logs). Bind locally by default, enforce server/network UI access and CSRF protection on state-changing routes, and keep event logs and session files private.
  
 -Bind the server to `0.0.0.0:<port>`, not `127.0.0.1`. Tailscale peers cannot reach a localhost-only bind.
 +## Connect the receiver to Pi
@@ -6828,10 +6819,10 @@ index 583fe48499c8f8f71bd2deef4228d1f0129c03c7..3437467331de58a0f302b977c940eaf0
  Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 diff --git a/skills/watch-pr/SKILL.md b/skills/watch-pr/SKILL.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..c238c93e5229004a1ad6128716cb0c50e336b119
+index 0000000000000000000000000000000000000000..9b3231bfa6f1d129952691e53cfe8de4bce9b2aa
 --- /dev/null
 +++ b/skills/watch-pr/SKILL.md
-@@ -0,0 +1,193 @@
+@@ -0,0 +1,189 @@
 +---
 +name: watch-pr
 +description: "Wait for PR checks, reviews, or merge readiness; list, reply to, or resolve review threads (pr-threads); watch runs (watch-run); inspect failed CI (pr-logs)."
@@ -6865,9 +6856,7 @@ index 0000000000000000000000000000000000000000..c238c93e5229004a1ad6128716cb0c50
 +- **Sequencing rule:** never start `scripts/watch-pr.mjs` in the same parallel tool batch as `scripts/pr-threads.mjs` replies/resolutions or `gh pr comment` / review mutations. Always await the thread/comment mutation first, then start the watcher so its first poll cannot race ahead of the resolution and exit `3` on threads you were in the middle of resolving.
 +- While a watch is waiting, it logs each distinct waiting line immediately and emits a periodic heartbeat every 300 seconds (`(N s elapsed)`) when the waiting text is unchanged, so `output.log` distinguishes an active wait from a stalled process.
 +
-+For `github.com` reads, the watchers resolve the configured GitHub CLI's token once via `<cli> auth token --hostname github.com` (with ambient `GH_TOKEN`/`GITHUB_TOKEN` stripped) and use keep-alive `node:https`. Plain `gh` handles REST reads through `gh api` so a wrapper can choose the account for the repository. To use direct HTTPS for REST, configure an account-specific CLI such as `gh-work` or `gh-personal`. For GraphQL, configure the CLI for the account that can read the repository. Custom `GH_HOST` enterprise hosts, wrappers where token lookup fails, and all `pr-threads.mjs` mutations stay on the configured GitHub CLI. On a read's first HTTP `401` (or CLI exit 4), the watcher re-resolves the same configured account token once (discarding cached ETag responses if the token changed) and retries once before failing with auth diagnostics; mutations are never replayed. GitHub and Depot CLI calls share the 30-second request timeout (neither CLI sets an HTTP client response timeout).
-+
-+After a rate-limited read, the watcher uses a future reset or `Retry-After` instead of the ordinary polling interval. If that time has already passed, the watcher uses the ordinary interval to avoid retrying in a tight loop. Secondary limits without a deadline start with a wait of at least 60 seconds. Repeated secondary limits back off separately. These waits use no ordinary query retries and do not extend `--timeout`. With `--once`, the watcher reports the rate limit without waiting. Repeated single-page REST reads send `If-None-Match` with the previous response's ETag so unchanged GitHub responses return `304 Not Modified` without spending hourly REST quota.
++All four scripts strip ambient `GH_TOKEN`/`GITHUB_TOKEN` so account-specific wrappers (`gh-work`, `gh-personal`) select the configured account, reuse keep-alive HTTPS + ETag caching where supported, honor GitHub `Retry-After` / rate-limit resets without extending `--timeout`, and never replay mutations.
 +
 +## Read the verdict
 +
@@ -6910,11 +6899,11 @@ index 0000000000000000000000000000000000000000..c238c93e5229004a1ad6128716cb0c50
 +## How the watcher decides
 +
 +- **Checks.** It reads the check runs, commit statuses and workflow runs of the head commit. It does not read the pull request's check list, which omits runs that `workflow_dispatch` started. A workflow run that is not finished, or did not succeed, counts as a check even while it has no job. For a private repository on GitHub Free, the watcher uses classic branch protection when the rulesets endpoint says it requires GitHub Pro or a public repository.
-+- **Optional checks.** Named checks listed in `optionalChecks` in `watch-pr.json` (even on stacked branches without branch-protection rules) and non-required checks under `--required-checks-only` settle without blocking when `pending` or `cancelled`, and appear in the verdict summary as `optional (ignored)`. Explicit failures (`failure`, `timed_out`, etc.) still block with exit 4. Required status checks declared by branch protection/rulesets and configured reviewer checks (including `${check} (${baseRef})` stacked-PR names) are never ignored. If GitHub declares no required status checks for the base branch, `--required-checks-only` fails closed with `UNKNOWN` (exit 9).
++- **Optional checks.** Checks listed in `optionalChecks` in `watch-pr.json` (and non-required checks under `--required-checks-only`) settle as `optional (ignored)` when `pending` or `cancelled`, while explicit failures still block (exit 4) and required/reviewer checks are never ignored.
 +- **Checks that have not started.** A commit with no failed and no pending check is not ready while an expected check is absent. Expected checks are the status checks that the base branch requires (which wait until the overall timeout unless a configured reviewer rule caps the wait) and each workflow that every push to the pull request starts (which also waits until the overall timeout so GitHub Actions event-queue delays do not turn valid PRs into `UNKNOWN`). A workflow with a path or branch filter and no run is unknown unless another run of the same event exists on the commit. A commit with no checks and no expected check is unknown.
 +- **Reviewers.** Only configured rules count. Check-based reviewers match `check` or `${check} (<baseRef>)`. An old-base cancellation is ignored only if the old check is not protected and a newer current-base check matches the same reviewer rule. Both checks must come from the same GitHub App outside Actions, or from the same workflow in distinct check suites. Other failures still block. Greptile’s excluded-author notice counts as `skipped (excluded author)`. A newer unscored Greptile status means the review is still in progress.
 +- **Merge queue.** When a pull request is queued in GitHub's merge queue (`mergeQueueEntry`), the watcher stays active (`waiting on <sha>: merge queue (#<pos>, <state> on <queueSha>)`) until the pull request merges (`MERGED`, exit `0`), the queue commit becomes `UNMERGEABLE` (exit `4`, listing failed checks on the queue commit), or GitHub ejects that commit from the merge queue before merging (exit `4` if queue-commit checks failed, else exit `6`).
-+- **Threads, PR comments, and merge state.** Every unresolved inline review thread blocks, and so does any **resolved** inline thread whose newest reply is from a non-author human reviewer or from a bot carrying a structured severity tag (such as `blocks · high` or a Greptile `P0`–`P3` badge), marked `[resolved, new reply]` with the latest reply's author, commit/timestamp context, severity, and snippet instead of the stale root comment. Polite bot confirmations without a severity tag do not re-surface resolved threads, and a later PR-author reply on that thread makes the newest comment the PR author's and clears the re-surfaced status automatically. The GraphQL query fetches both the root comment and the newest 20 replies (`rootComment` + `comments(last: 20)`) so long threads (>20 comments) preserve root metadata and always inspect the latest reply. The watcher also reads PR conversation comments in the same GraphQL query (paginating automatically when a PR has >100 comments) and blocks on unaddressed attributed review flags (such as Grok Bot `— Attributed to ...` / leading `Review flag` comments, even when posted under the PR author's login) until minimized as resolved (e.g. `pr-threads.mjs --resolve IC_...`), plus human reviewer comments from someone other than the PR author and bot comments carrying a structured severity tag until minimized or explicitly referenced (linked via `#issuecomment-<id>` / URL or quoted with `> ...`) by a later non-flag PR-author reply. Comments already consumed by a configured text reviewer rule (such as Greptile verdicts), automated bot linkback/summary comments (`<!-- linear-linkback -->`, `<!-- tars-review`, `<!-- pi-tars`), Greptile bot comments that start with `<!-- greptile-status -->`, and informational deploy bots (GraphQL `Bot` accounts without a severity tag) do not block. Each thread includes its short commit SHA (`head` vs `older`), author, `path:line`, parsed severity tag (`blocks`, `fix-if-cheap`, `next-action`, `critical`, `high`, `medium`, `low`, `nit`, `p0`–`p3`) when present, and concise snippet. Conflicts, a draft, requested changes and a head behind its base block.
++- **Threads, PR comments, and merge state.** Unresolved inline threads block, as do resolved threads whose newest reply is from a non-author human or a severity-tagged bot (`[resolved, new reply]`, cleared by a newer PR-author reply). PR conversation comments block on attributed review flags (until minimized via `pr-threads.mjs --resolve IC_...`), non-author human comments, and severity-tagged bot comments (until minimized or linked/quoted by a later PR-author reply); configured reviewer verdict comments, linkback/status markers, and untagged `Bot` comments do not block. Conflicts, draft state, requested changes, and behind-base heads block.
 +
 +## Manage review threads and PR comments (`pr-threads.mjs`)
 +
@@ -7022,9 +7011,7 @@ index 0000000000000000000000000000000000000000..c238c93e5229004a1ad6128716cb0c50
 +
 +The watcher rejects a file with an unknown key. `watch-pr.mjs`, `pr-threads.mjs`, `pr-logs.mjs`, and `watch-run.mjs` strip ambient `GH_TOKEN` and `GITHUB_TOKEN` before running the configured GitHub CLI so account-routing wrappers always use their selected account.
 +
-+## Other watchers
 +
-+For stacked PRs, start one `scripts/watch-pr.mjs` background job per PR so every PR in the stack uses the same `watch-pr.json` routing, required reviewers, checks, inline threads, and PR conversation comment checks. `gh pr checks --watch` and `gh run watch` remain useful only when the question is "did these checks finish" without repository routing, reviewer gates, comment tracking, rate-limit backoff, or manual deployment gates.
 diff --git a/skills/watch-pr/config.example.json b/skills/watch-pr/config.example.json
 new file mode 100644
 index 0000000000000000000000000000000000000000..894cc58ce1d26c67ec091137a68573850bea51e0
