@@ -12,10 +12,9 @@ const agentsDir = path.join(root, "agents");
 const remarkBin = path.join(root, "node_modules", ".bin", "remark");
 
 function filesUnder(dir) {
-  return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
-    const file = path.join(dir, entry.name);
-    return entry.isDirectory() ? filesUnder(file) : [file];
-  });
+  return readdirSync(dir, { recursive: true, withFileTypes: true })
+    .filter((entry) => entry.isFile())
+    .map((entry) => path.join(entry.parentPath, entry.name));
 }
 
 test("package manifest exposes skills, extension, and subagent profiles", () => {
