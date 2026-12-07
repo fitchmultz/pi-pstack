@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import path from "node:path";
 import test from "node:test";
@@ -17,7 +17,41 @@ function filesUnder(dir) {
   });
 }
 
+function stripFencedCode(text) {
+  return text.replace(/^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)\s*$/gm, "");
+}
+
+function headingSlugs(filePath) {
+  const slugs = new Set();
+  const text = stripFencedCode(readFileSync(filePath, "utf8"));
+  for (const [, heading] of text.matchAll(/^#{1,6}\s+(.+)$/gm)) {
+    const slug = heading
+      .trim()
+      .toLowerCase()
+      .replace(/[^\p{L}\p{N} _-]/gu, "")
+      .replaceAll(" ", "-");
+    slugs.add(slug);
+  }
+  return slugs;
+}
+
+function assertMarkdownLinksAndAnchors(filePath) {
+  const rel = path.relative(root, filePath).replaceAll("\\", "/");
+  const text = stripFencedCode(readFileSync(filePath, "utf8"));
+  for (const [, href] of text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
+    if (!href || /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("/")) continue;
+    const [target, anchor] = href.split("#");
+    const resolved = target ? path.resolve(path.dirname(filePath), target) : filePath;
+    assert.ok(existsSync(resolved), `${rel} links to missing local path: ${href}`);
+    if (anchor && resolved.endsWith(".md")) {
+      assert.ok(headingSlugs(resolved).has(anchor), `${rel} links to missing heading anchor: ${href}`);
+    }
+  }
+}
+
 test("package manifest exposes skills, extension, and subagent profiles", () => {
+  assert.equal(existsSync(path.join(root, "AGENTS.md")), true);
+  assert.equal(existsSync(path.join(root, "CLAUDE.md")), false, "CLAUDE.md must not shadow AGENTS.md");
   const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
   const upstream = JSON.parse(readFileSync(path.join(root, "upstream.json"), "utf8"));
   assert.deepEqual(manifest.pi.skills, ["./skills"]);
@@ -34,7 +68,7 @@ test("package manifest exposes skills, extension, and subagent profiles", () => 
   assert.deepEqual(readdirSync(agentsDir).sort(), ["comment-sicko.md", "poteto-agent.md"]);
 });
 
-test("sync-pstack --check passes and all skills have valid normalized frontmatter", () => {
+test("sync-pstack --check passes, skills meet line budgets, and local markdown links/anchors resolve", () => {
   execFileSync(process.execPath, [path.join(root, "scripts", "sync-pstack.mjs"), "--check"], {
     cwd: root,
     encoding: "utf8",
@@ -42,7 +76,10 @@ test("sync-pstack --check passes and all skills have valid normalized frontmatte
 
   const skills = readdirSync(skillsDir).sort();
   for (const skill of skills) {
-    const source = readFileSync(path.join(skillsDir, skill, "SKILL.md"), "utf8");
+    const skillFile = path.join(skillsDir, skill, "SKILL.md");
+    const source = readFileSync(skillFile, "utf8");
+    const lineCount = source.trimEnd().split("\n").length;
+    assert.ok(lineCount < 500, `skills/${skill}/SKILL.md exceeds 500 lines (${lineCount})`);
     assert.match(source, new RegExp(`^---\\n[\\s\\S]*?^name: ${skill}$[\\s\\S]*?\\n---\\n`, "m"));
     assert.match(source, /^[a-z0-9-]+$/m.test(skill) ? /.*/ : /never/);
     for (const file of filesUnder(path.join(skillsDir, skill))) {
@@ -50,7 +87,19 @@ test("sync-pstack --check passes and all skills have valid normalized frontmatte
       if (file.endsWith(".sh")) {
         assert.notEqual(statSync(file).mode & 0o111, 0, `${file} must be executable`);
       }
+      if (file.endsWith(".md")) {
+        assertMarkdownLinksAndAnchors(file);
+      }
     }
+  }
+
+  for (const docFile of [
+    path.join(root, "README.md"),
+    path.join(root, "AGENTS.md"),
+    ...filesUnder(path.join(root, "docs")).filter((file) => file.endsWith(".md")),
+    ...filesUnder(agentsDir).filter((file) => file.endsWith(".md")),
+  ]) {
+    assertMarkdownLinksAndAnchors(docFile);
   }
 });
 

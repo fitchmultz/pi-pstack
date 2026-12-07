@@ -1,23 +1,5 @@
-# Dependency maintenance
+# pi-pstack repository rules
 
-- Frequently review and proactively update maintained packages and all runtime,
-  development, build, test, and tooling dependencies. Routine in-scope updates are
-  authorized; do not wait for breakage. Prioritize Pi, reviewing the latest stable
-  official release and the intended `fitchmultz/pi` revision separately.
-- Read the relevant release, changelog, migration, and security notes across the
-  upgrade range. Check actual supported APIs and behavior, not version numbers
-  alone. Preserve support floors, standalone installation, and optional-integration
-  boundaries. Use npm, Node 24, and compatible dependency cohorts; update committed
-  lockfiles together with their manifests when present.
-- Adopt beneficial current APIs, conventions, patterns, and functionality rather
-  than extending deprecated or outdated approaches. Align callers, documentation,
-  fixtures, and generated resources through the canonical
-  `scripts/sync-pstack.mjs` generator; preserve the recorded upstream provenance.
-- Carry updates through the existing project gates, including
-  `npm run check:compat`, applicable exact-host native checks, and required review
-  and CI. Report exact versions/revisions, results, skips, and limits honestly.
-  Never relax checkers, safety requirements, or support floors to pass an update.
-- Roll out through the existing approval, release, and installation gates with a
-  recoverable prior version and rollback plan. Honor explicit holds. This standing
-  maintenance authorization does not itself authorize publication, active-runtime
-  installation/restarts, private-data disclosure, or global model/auth changes.
+- Never hand-edit `vendor/pstack/` or `upstream.json`; stage upstream updates via `scripts/sync-pstack.mjs`.
+- When changing Pi-adapted resources under `skills/` or `agents/`, run `npm run record:overlay` so `pi/overlays/pstack.patch` stays in sync.
+- Qualify changes with `npm run check:compat` (`check:sync`, `test`, `pack:check`) and `npm run smoke`, testing both the pinned official Pi (`package.json`) and the pinned `fitchmultz/pi` host (`scripts/qualify-hosts.mjs`). Never relax sync checks or support floors to pass an update.
