@@ -9,53 +9,13 @@ import { requiredSkills } from "./required-skills.mjs";
 const root = path.resolve(import.meta.dirname, "..");
 const skillsDir = path.join(root, "skills");
 const agentsDir = path.join(root, "agents");
+const remarkBin = path.join(root, "node_modules", ".bin", "remark");
 
 function filesUnder(dir) {
   return readdirSync(dir, { withFileTypes: true }).flatMap((entry) => {
     const file = path.join(dir, entry.name);
     return entry.isDirectory() ? filesUnder(file) : [file];
   });
-}
-
-function stripFencedCode(text) {
-  return text.replace(/^(?:```|~~~)[^\n]*\n[\s\S]*?^(?:```|~~~)\s*$/gm, "");
-}
-
-function collectMarkdownAnchors(markdown) {
-  const anchors = new Set();
-  const counts = new Map();
-  for (const [, heading] of stripFencedCode(markdown).matchAll(/^#{1,6}[ \t]+(.+?)(?:[ \t]+#+[ \t]*)?$/gm)) {
-    const base = heading
-      .trim()
-      .toLowerCase()
-      .replace(/[^\p{L}\p{N} _-]/gu, "")
-      .replaceAll(" ", "-");
-    if (!base) continue;
-    let count = counts.get(base) ?? 0;
-    let slug = count === 0 ? base : `${base}-${count}`;
-    while (anchors.has(slug)) {
-      count += 1;
-      slug = `${base}-${count}`;
-    }
-    counts.set(base, count + 1);
-    anchors.add(slug);
-  }
-  return anchors;
-}
-
-function assertMarkdownLinksAndAnchors(filePath) {
-  const rel = path.relative(root, filePath).replaceAll("\\", "/");
-  const text = stripFencedCode(readFileSync(filePath, "utf8"));
-  for (const [, href] of text.matchAll(/\[[^\]]*\]\(([^)\s]+)\)/g)) {
-    if (!href || /^[a-z][a-z0-9+.-]*:/i.test(href) || href.startsWith("/")) continue;
-    const [target, anchor] = href.split("#");
-    const resolved = target ? path.resolve(path.dirname(filePath), target) : filePath;
-    assert.ok(existsSync(resolved), `${rel} links to missing local path: ${href}`);
-    if (anchor && resolved.endsWith(".md")) {
-      const anchors = collectMarkdownAnchors(readFileSync(resolved, "utf8"));
-      assert.ok(anchors.has(anchor), `${rel} links to missing heading anchor: ${href}`);
-    }
-  }
 }
 
 test("package manifest exposes skills, extension, and subagent profiles", () => {
@@ -83,6 +43,7 @@ test("sync-pstack --check passes, skills meet line budgets, and local markdown l
     encoding: "utf8",
   });
 
+  const markdownFiles = ["README.md", "AGENTS.md"];
   const skills = readdirSync(skillsDir).sort();
   for (const skill of skills) {
     const skillFile = path.join(skillsDir, skill, "SKILL.md");
@@ -97,52 +58,22 @@ test("sync-pstack --check passes, skills meet line budgets, and local markdown l
         assert.notEqual(statSync(file).mode & 0o111, 0, `${file} must be executable`);
       }
       if (file.endsWith(".md")) {
-        assertMarkdownLinksAndAnchors(file);
+        markdownFiles.push(path.relative(root, file));
       }
     }
   }
 
   for (const docFile of [
-    path.join(root, "README.md"),
-    path.join(root, "AGENTS.md"),
     ...filesUnder(path.join(root, "docs")).filter((file) => file.endsWith(".md")),
     ...filesUnder(agentsDir).filter((file) => file.endsWith(".md")),
   ]) {
-    assertMarkdownLinksAndAnchors(docFile);
+    markdownFiles.push(path.relative(root, docFile));
   }
-});
 
-test("markdown anchor checks support GitHub-numbered duplicate headings per document", (t) => {
-  const tempRoot = mkdtempSync(path.join(tmpdir(), "pi-pstack-anchors-"));
-  t.after(() => rmSync(tempRoot, { recursive: true, force: true }));
-
-  assert.deepEqual(
-    [...collectMarkdownAnchors("# Title\n\n## Example\n\n## Example\n\n## Example\n")],
-    ["title", "example", "example-1", "example-2"],
-  );
-
-  const validDoc = path.join(tempRoot, "valid.md");
-  writeFileSync(
-    validDoc,
-    "# Guide\n\n[First](#example) and [Second](#example-1)\n\n## Example\n\n## Example\n",
-  );
-  assert.doesNotThrow(() => assertMarkdownLinksAndAnchors(validDoc));
-
-  const outOfRangeDoc = path.join(tempRoot, "out-of-range.md");
-  writeFileSync(
-    outOfRangeDoc,
-    "# Guide\n\n[Missing third](#example-2)\n\n## Example\n\n## Example\n",
-  );
-  assert.throws(
-    () => assertMarkdownLinksAndAnchors(outOfRangeDoc),
-    /missing heading anchor: #example-2/,
-  );
-
-  const singleHeadingDoc = path.join(tempRoot, "single.md");
-  writeFileSync(singleHeadingDoc, "# Guide\n\n[Stale count](#example-1)\n\n## Example\n");
-  assert.throws(
-    () => assertMarkdownLinksAndAnchors(singleHeadingDoc),
-    /missing heading anchor: #example-1/,
+  execFileSync(
+    remarkBin,
+    ["--no-stdout", "--frail", "--quiet", "--use", "remark-validate-links", ...markdownFiles],
+    { cwd: root, encoding: "utf8" },
   );
 });
 
