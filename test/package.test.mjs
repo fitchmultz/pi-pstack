@@ -72,7 +72,7 @@ test("sync-pstack --check passes, skills meet line budgets, and local markdown l
 
   execFileSync(
     remarkBin,
-    ["--no-stdout", "--frail", "--quiet", "--use", "remark-validate-links", ...markdownFiles],
+    ["--no-stdout", "--frail", "--quiet", "--use", "remark-validate-links=repository:false", ...markdownFiles],
     { cwd: root, encoding: "utf8" },
   );
 });
