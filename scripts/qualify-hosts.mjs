@@ -20,9 +20,9 @@ const root = join(import.meta.dirname, "..");
 const { devDependencies } = JSON.parse(readFileSync(join(root, "package.json"), "utf8"));
 const officialVersion = devDependencies["@earendil-works/pi-coding-agent"];
 const forkCommit = "a2fee74b134ce5b04446e76ef26e2dfa291f134f";
-const provider = "git:github.com/fitchmultz/pi-subagents@6c1bf456a0acf01c94335e70f2290cca24c52f92";
+const provider = "git:github.com/fitchmultz/pi-subagents@2513b18e0a3df83bd0dd36f2c09ae3ba46165c69";
 // The profile-based provider's existing regression also runs on these hosts.
-const profileProvider = "pi-subagents@0.86.0";
+const profileProvider = "pi-subagents@0.90.0";
 const OWNER_MARKER = ".pi-pstack-hosts-owner";
 
 const configuredCacheDir = process.env.PI_PSTACK_HOSTS_CACHE_DIR?.trim();
