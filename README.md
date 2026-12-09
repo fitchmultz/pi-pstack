@@ -102,7 +102,7 @@ Set `PI_HOST_INDEX=/absolute/path/to/pi-coding-agent/dist/index.js` to qualify a
 
 ### Exact hosts and the configured provider
 
-CI's `exact-hosts` job runs `node scripts/qualify-hosts.mjs`. The upstream sync runs the same script on the candidate before opening a PR, so a failure opens its sync-failure issue instead. Both runs use the exact host and provider pins in [`scripts/qualify-hosts.mjs`](scripts/qualify-hosts.mjs):
+CI's `exact-hosts` job runs `node scripts/qualify-hosts.mjs`. The upstream sync runs the same script on the candidate before opening a PR, so a failure opens its sync-failure issue instead. Both runs use the exact host and provider pins in [`scripts/qualify-hosts.mjs`](https://github.com/fitchmultz/pi-pstack/blob/main/scripts/qualify-hosts.mjs):
 
 - the exact official Pi version declared in `devDependencies` in `package.json`;
 - the pinned `fitchmultz/pi` revision, built and validated by that fork's documented staged release installer (`scripts/install-fork.mjs --stage`), which never selects the build;
