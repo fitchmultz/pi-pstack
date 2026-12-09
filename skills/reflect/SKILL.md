@@ -14,6 +14,4 @@ Read the whole transcript using the current session's provided transcript path o
 
 Keep a finding only if it will still hold in six months, would change what a future agent does, and routes to a skill the session used. Read that skill first and drop what it already says clearly. Drop one-offs and details that drift, such as SHAs, versions and counts. A skill that should have fired gets its description tuned. What a lint, script or check could enforce goes to the backlog, not into prose.
 
-Present Accepted (problem, proposal, skill), Rejected (reason), and Backlog. Unless the user already authorized applying the edits directly, wait for approval before editing any skill.
-
-Never edit a skill inside an installed package cache. Before approval, show its destination, `.pi/skills/<skill>/` or `~/.pi/agent/skills/<skill>/`. After approval, copy the skill folder there and edit the copy. Never open a PR or push.
+Present Accepted (problem, proposal, skill), Rejected (reason), and Backlog concisely. Never edit a skill inside an installed package cache. When the user asked to apply the skill improvements (or authorized local repo/skill edits), copy or edit the target skill in `.pi/skills/<skill>/`, `~/.pi/agent/skills/<skill>/`, or the active skill repository worktree directly; pause for approval only on read-only reflect reviews or unrequested scope. Never push or open a PR unless delivery was requested or authorized.
