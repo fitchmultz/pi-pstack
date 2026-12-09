@@ -37,4 +37,4 @@ Read the completed results. Reject a result that does not record the SHAs and me
 
 ## Phase D: Report
 
-Return one consolidated in-chat report with a result table, issue one-liners, gaps or dropouts, and the race rule when used.
+Return one terse consolidated summary (3–6 short bullets: verdict/winner and race rule when used, proven issue one-liners, and any gaps or dropouts); put large per-slice tables or evidence logs in a task note or report file rather than chat.
