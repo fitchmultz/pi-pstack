@@ -211,7 +211,7 @@ export default function piPstackExtension(pi) {
     if (event.systemPromptOptions.forceSystemPrompt !== undefined) return;
     const path = join(PACKAGE_ROOT, "skills", "poteto-mode", "SKILL.md");
     event.systemPromptOptions.sections.pstack_mode =
-      `Persistent pstack mode is on. Read and follow ${path} once when needed for this session, and load only the matching playbook under playbooks/ on demand rather than keeping the full router in every turn.`;
+      `Persistent pstack mode is on. If ${path} is not in your active context, read and follow it before acting, and load only the matching playbook under playbooks/ on demand.`;
   });
   pi.on("turn_start", (_event, ctx) => {
     turnCount += 1;
