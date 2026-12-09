@@ -1,0 +1,2 @@
+# A unified diff represents a blank context line with a single space.
+pi/overlays/pstack.patch whitespace=-blank-at-eol

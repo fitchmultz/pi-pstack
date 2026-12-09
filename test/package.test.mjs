@@ -25,7 +25,7 @@ test("package manifest exposes skills, extension, and subagent profiles", () => 
   assert.deepEqual(manifest.pi.skills, ["./skills"]);
   assert.deepEqual(manifest.pi.extensions, ["./extensions/index.js"]);
   assert.deepEqual(manifest.pi.subagents.agents, ["./agents"]);
-  assert.deepEqual(manifest.subagents, manifest.pi.subagents);
+  assert.equal("subagents" in manifest, false);
   assert.equal(manifest.version, upstream.version);
   assert.match(upstream.pstackCommitSha, /^[0-9a-f]{40}$/);
   assert.match(upstream.pstackTreeSha, /^[0-9a-f]{40}$/);

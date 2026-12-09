@@ -5,7 +5,7 @@ Pi package adapter for [Cursor's `pstack`](https://github.com/cursor/plugins/tre
 ## What this package provides
 
 - **All 58 core `pstack` skills** (`./skills`), including `/skill:poteto-mode` (22 playbooks), all 24 `principle-*` skills, `/skill:how`, `/skill:why`, `/skill:architect`, `/skill:arena`, `/skill:swarm`, `/skill:interrogate`, `/skill:tdd`, `/skill:bro`, `/skill:unslop`, `/skill:no-comments`, `/skill:ketchup`, `/skill:recall`, `/skill:reflect`, `/skill:correct`, `/skill:teach`, `/skill:sharpen`, `/skill:in-your-own-words`, `/skill:figure-it-out`, `/skill:show-me-your-work`, `/skill:technical-writing`, `/skill:typescript-best-practices`, `/skill:benchmark-checklist`, `/skill:blast-radius`, `/skill:create-verification-skill`, `/skill:maintain-verification-skill`, `/skill:create-formal-verification-skill`, `/skill:maintain-formal-verification-skill`, `/skill:automate-me`, and `/skill:setup-pstack`. The package adds one Pi-owned skill, `/skill:watch-pr`. The principles and the command-only skills (`automate-me`, `in-your-own-words`, `ketchup-video`, `maintain-verification-skill`, `poteto-help`, `reflect`, and `setup-pstack`) stay out of the model's skill list; run them with `/skill:<name>` or through another skill's link.
-- **Optional delegation profiles** (`./agents`): `poteto-agent` and `comment-sicko`. The profile-based `pi-subagents` npm package discovers them through `pi.subagents.agents` in the manifest. The top-level `subagents.agents` alias is retained for older adapters; native Pi does not consume either profile-metadata key. `@fitchmultz/pi-subagents` does not read profiles: its `delegate` tool takes the complete assignment, so include a profile's instructions or readable path as [`docs/harness/pi.md`](./docs/harness/pi.md) describes. No sibling's generic profiles are assumed or copied.
+- **Optional delegation profiles** (`./agents`): `poteto-agent` and `comment-sicko`. The profile-based `pi-subagents` npm package discovers them through `pi.subagents.agents` in the manifest. Native Pi does not consume this profile metadata. `@fitchmultz/pi-subagents` does not read profiles: its `delegate` tool takes the complete assignment, so include a profile's instructions or readable path as [`docs/harness/pi.md`](./docs/harness/pi.md) describes. No sibling's generic profiles are assumed or copied.
 - **Pi harness adapter** ([`docs/harness/pi.md`](./docs/harness/pi.md)): defines task scope, workflow selection, native tool/path mappings, capability checks, standalone code cleanup, model inheritance, and `ponytail:` / `AGENTS.md` protections. Ordinary changes do not require architecture competitions or new tools. Explicit workflows preserve their checks and artifacts, with inline work labeled when an independent panel is unavailable.
 - **Automated upstream sync & notifications**:
   - `.github/workflows/sync-upstream.yml` polls `cursor/plugins` (`pstack/`) every 6 hours. It validates a candidate without write credentials, then opens a PR for review instead of pushing to `main`. Conflicts or failed checks open an issue.
@@ -14,7 +14,7 @@ Pi package adapter for [Cursor's `pstack`](https://github.com/cursor/plugins/tre
 
 ## Install
 
-Requires Node `>=24.22.3 <25 || >=26.13.1`, including the [November 2026 security fixes](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases). CI uses the latest Node 24 patch.
+Requires Pi 1.9.0 or later and Node `>=24.22.3 <25 || >=26.13.1`, including the [November 2026 security fixes](https://nodejs.org/en/blog/vulnerability/november-2026-security-releases). CI uses the latest Node 24 patch.
 
 ```bash
 pi install git:github.com/fitchmultz/pi-pstack
@@ -98,16 +98,16 @@ The scheduled PR includes the change inventory for the same review. GitHub may r
 
 Set `PI_HOST_INDEX=/absolute/path/to/pi-coding-agent/dist/index.js` to qualify a particular host. Native tests use an isolated packed package, HOME, and agent directory, without external inference. The named test baseline protects the initially reviewed commands; native discovery must expose every bundled skill. SDK queue checks exercise expansion of the synced formal-verification and sharpen commands without launching a model.
 
-`exact-hosts` also qualifies the profile-based `pi-subagents` npm package's **0.86.0** loader on both hosts in a separate install prefix. To include that regression locally, set `PI_SUBAGENTS_INDEX=/absolute/path/to/pi-subagents/bundle/index.js` when running `npm run smoke`, with `PI_HOST_INDEX` pointing to its host. Without that variable, that subtest is skipped; the standalone checks still run. The integration checks packed-profile discovery through the provider's public `subagent` tool and its dynamic/eager loadout, without launching workers.
+`exact-hosts` also qualifies the profile-based `pi-subagents` npm package's loader on both hosts in a separate install prefix. To include that regression locally, set `PI_SUBAGENTS_INDEX=/absolute/path/to/pi-subagents/bundle/index.js` when running `npm run smoke`, with `PI_HOST_INDEX` pointing to its host. Without that variable, that subtest is skipped; the standalone checks still run. The integration checks packed-profile discovery through the provider's public `subagent` tool and its dynamic/eager loadout, without launching workers.
 
 ### Exact hosts and the configured provider
 
-CI's `exact-hosts` job runs `node scripts/qualify-hosts.mjs`. The upstream sync runs the same script on the candidate before opening a PR, so a failure opens its sync-failure issue instead. Both runs qualify these sources:
+CI's `exact-hosts` job runs `node scripts/qualify-hosts.mjs`. The upstream sync runs the same script on the candidate before opening a PR, so a failure opens its sync-failure issue instead. Both runs use the exact host and provider pins in [`scripts/qualify-hosts.mjs`](scripts/qualify-hosts.mjs):
 
 - the exact official Pi version declared in `devDependencies` in `package.json`;
-- `fitchmultz/pi` commit `2ff885532`, built and validated by that fork's documented staged release installer (`scripts/install-fork.mjs --stage`), which never selects the build;
-- `@fitchmultz/pi-subagents` commit `6c1bf456` (version 0.52.61), installed by Pi's own `pi install git:…`, which runs the provider's pinned `prepare` build;
-- the profile-based `pi-subagents` npm package **0.86.0**, in a separate install prefix that contains no second Pi because its Pi peers are optional.
+- the pinned `fitchmultz/pi` revision, built and validated by that fork's documented staged release installer (`scripts/install-fork.mjs --stage`), which never selects the build;
+- the pinned `@fitchmultz/pi-subagents` revision, installed by Pi's own `pi install git:…`, which runs the provider's pinned `prepare` build;
+- the pinned profile-based `pi-subagents` npm package, in a separate install prefix that contains no second Pi because its Pi peers are optional.
 
 It then runs `npm run smoke` on each host with `PI_FITCH_SUBAGENTS_INDEX` and `PI_SUBAGENTS_INDEX` set, so both provider subtests run there. The `@fitchmultz/pi-subagents` subtest loads that package through Pi settings and checks that `delegate` and `agent_runs` are active and come from that package, and that `/skill:how` reaches Pi's model check both with and without those tools. Pi's built-in faux model then drives one offline delegation from the parent to a real child process and back. To run it locally, set `PI_FITCH_SUBAGENTS_INDEX=/absolute/path/to/pi-subagents/dist/index.js` along with `PI_HOST_INDEX`; without that variable, this subtest is also skipped.
 

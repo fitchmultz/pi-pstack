@@ -15,7 +15,7 @@ These rules override poteto-mode's Non-negotiables triggers and automatic specia
 
 ## Standalone use and prerequisites
 
-Pi natively loads this package's skills and update/status extension. Writing, principles, TDD, local analysis, and other inline work need no sibling extension. The `pi.subagents.agents` manifest metadata is an **optional pi-subagents integration**, not a native Pi profile registry. The top-level `subagents.agents` alias is retained for older adapters.
+Pi natively loads this package's skills and update/status extension. Writing, principles, TDD, local analysis, and other inline work need no sibling extension. The `pi.subagents.agents` manifest metadata is an **optional pi-subagents integration**, not a native Pi profile registry.
 
 Check capabilities when the next step needs a tool or provider whose availability is uncertain. Use the tools and resources already visible in the session before making an extra discovery call. For tools not already visible, use the host's advertised discovery entry points and read their returned instructions. Discovery and tool exposure belong to Pi and the selected provider. Presence does not establish permission, provider readiness, or model access.
 
