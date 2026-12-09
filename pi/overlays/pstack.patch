@@ -555,7 +555,7 @@ index c0c614288dea9f413a418064d7e7d37791dd9e5e..b2be1b43129c22e6b85ff92203f516f9
  ## Slides
  
 diff --git a/skills/ketchup/SKILL.md b/skills/ketchup/SKILL.md
-index 9eef27f92f8029137a7bfa7378305b075df9dc4f..4bdfa9681a8659d240b8785ab38da84a8b479714 100644
+index 9eef27f92f8029137a7bfa7378305b075df9dc4f..9c7156629dd899694a351a56687f3af8cde85d4d 100644
 --- a/skills/ketchup/SKILL.md
 +++ b/skills/ketchup/SKILL.md
 @@ -1,43 +1,24 @@
@@ -581,10 +581,10 @@ index 9eef27f92f8029137a7bfa7378305b075df9dc4f..4bdfa9681a8659d240b8785ab38da84a
 +## 1. Gather current truth (read-only)
  
 -An action item is a call or step only the user can take, such as a product choice, an approval, an irreversible action, or access you lack. Include any still waiting on the user, even one raised before their last message. Work you can still do yourself is not an action item. Never make up a call to fill the reply. A step the user did not ask for and the work does not need is not an action item, unless it is irreversible and waiting on the user: give it one line and no visual.
-+Do not edit code, start jobs, or post externally during `/skill:ketchup`. Check the live state of every PR, CI/deploy run, or delegated child touched since the user's last message, and verify every number against its source.
++Do not edit code, start jobs, or post externally during `/skill:ketchup`. Check the live state of every PR, CI/deploy run, or delegated child touched since the user's last message, recheck any still-open user-owned decision raised earlier in the conversation (even before their last message), and verify every number against its source.
  
 -One call can cover many items, such as each PR in a set awaiting merge. For each item, collect its link, what it changes for users, the evidence behind your pick, its risk, and your pick. Write "unknown" for a fact the call needs that you do not know. Leave out a link you do not have.
-+Only include an **action item** for a call or step exclusively owned by the user (a real product choice, an unapproved/irreversible action, or missing access). Work you can finish yourself is not an action item—name it in one short line instead. Never invent decisions to pad the reply.
++Only include an **action item** for a call or step exclusively owned by the user (a real product choice, an unapproved/irreversible action, or missing access)—including unresolved user calls from earlier turns. Work you can finish yourself is not an action item—name it in one short line instead. Never invent decisions to pad the reply.
  
 -## Write the reply
 +## 2. Write a terse reply

@@ -13,9 +13,9 @@ Use plain words, short sentences, and zero internal plumbing: state **what chang
 
 ## 1. Gather current truth (read-only)
 
-Do not edit code, start jobs, or post externally during `/skill:ketchup`. Check the live state of every PR, CI/deploy run, or delegated child touched since the user's last message, and verify every number against its source.
+Do not edit code, start jobs, or post externally during `/skill:ketchup`. Check the live state of every PR, CI/deploy run, or delegated child touched since the user's last message, recheck any still-open user-owned decision raised earlier in the conversation (even before their last message), and verify every number against its source.
 
-Only include an **action item** for a call or step exclusively owned by the user (a real product choice, an unapproved/irreversible action, or missing access). Work you can finish yourself is not an action item—name it in one short line instead. Never invent decisions to pad the reply.
+Only include an **action item** for a call or step exclusively owned by the user (a real product choice, an unapproved/irreversible action, or missing access)—including unresolved user calls from earlier turns. Work you can finish yourself is not an action item—name it in one short line instead. Never invent decisions to pad the reply.
 
 ## 2. Write a terse reply
 
