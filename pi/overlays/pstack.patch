@@ -6580,7 +6580,7 @@ index bf64d5de06efce56152c4a6030a084213c69b228..d4b354701bbce64e82834954cb4e9b3d
  ## Reviewing the trail
  
 diff --git a/skills/statechart/SKILL.md b/skills/statechart/SKILL.md
-index 18d653a810dfbb3ea35a6ed88bcfe8cb84f0a893..33d6b9330f461077496ff1beb44cb5329e59dbd0 100644
+index 18d653a810dfbb3ea35a6ed88bcfe8cb84f0a893..9da6326003fc1e9fd7d4cc53e14cf48f551c47f2 100644
 --- a/skills/statechart/SKILL.md
 +++ b/skills/statechart/SKILL.md
 @@ -1,11 +1,12 @@
@@ -6603,10 +6603,74 @@ index 18d653a810dfbb3ea35a6ed88bcfe8cb84f0a893..33d6b9330f461077496ff1beb44cb532
  ```
  
 -`scripts/statechart.ts` is TypeScript, so run it with a runtime that can execute TypeScript. `scripts/statechart` is a POSIX shell script that picks one. On native Windows, run `node --disable-warning=ExperimentalWarning <skill dir>/scripts/statechart.ts` with Node 22.18 to 22.x, or Node 23.6 or later.
-+`scripts/statechart.ts` is TypeScript, so run it with a runtime that can execute TypeScript. `scripts/statechart` is a POSIX shell script that picks one. On native Windows, run `node --disable-warning=ExperimentalWarning <skill dir>/scripts/statechart.ts` with Node 22.23.5 to 22.x, Node 24.22.3 to 24.x, or Node 26.13.1 or later.
++`scripts/statechart.ts` is TypeScript, so run it with a runtime that can execute TypeScript. `scripts/statechart` is a POSIX shell script that picks one.
  
  The first run installs TLC and Java with mise and needs the network.
  
+diff --git a/skills/statechart/scripts/janitor.ts b/skills/statechart/scripts/janitor.ts
+index 5e69fb316c9e6bd4bc1de68781b43c345381188b..ec44eff2334d41f4ddc5e609f46a0d5d1762644b 100644
+--- a/skills/statechart/scripts/janitor.ts
++++ b/skills/statechart/scripts/janitor.ts
+@@ -4,10 +4,7 @@ import { killGroup } from "./kill.ts";
+ 
+ const [pid, ...dirs] = process.argv.slice(2);
+ 
+-let input = "";
+-process.stdin.setEncoding("utf8").on("data", (chunk: string) => (input += chunk));
++process.stdin.resume();
+ await finished(process.stdin).catch(() => {});
+-const running = !input.includes("exited");
+-const groupOutlivesWorker = process.platform !== "win32";
+-if (running || groupOutlivesWorker) await killGroup(Number(pid));
++killGroup(Number(pid));
+ for (const dir of dirs) fs.rmSync(dir, { recursive: true, force: true });
+diff --git a/skills/statechart/scripts/kill.ts b/skills/statechart/scripts/kill.ts
+index 014d7c35049a8786359264cb4489c0c5e0a7ff1d..ca9d90560cce4a7e7bc44e04b940804fae2c3d71 100644
+--- a/skills/statechart/scripts/kill.ts
++++ b/skills/statechart/scripts/kill.ts
+@@ -1,15 +1,5 @@
+-import { spawn } from "node:child_process";
+-
+-export const killGroup = (pid: number) =>
+-  new Promise<void>((resolve) => {
+-    if (process.platform === "win32") {
+-      spawn("taskkill", ["/pid", String(pid), "/t", "/f"], { stdio: "ignore" })
+-        .on("error", () => resolve())
+-        .on("exit", () => resolve());
+-      return;
+-    }
+-    try {
+-      process.kill(-pid, "SIGKILL");
+-    } catch {}
+-    resolve();
+-  });
++export function killGroup(pid: number): void {
++  try {
++    process.kill(-pid, "SIGKILL");
++  } catch {}
++}
+diff --git a/skills/statechart/scripts/run.ts b/skills/statechart/scripts/run.ts
+index 45e13dcb4d4ee41d4437ed64e3177fe1a412ae56..63ebe4734a17a1e89ae80404f0157d77bc44609a 100644
+--- a/skills/statechart/scripts/run.ts
++++ b/skills/statechart/scripts/run.ts
+@@ -82,7 +82,7 @@ const runChild = (file: string, args: string[], options: { cwd: string; env: Nod
+     execFile(
+       file,
+       args,
+-      { encoding: "utf8", maxBuffer: 1 << 30, windowsHide: true, ...options },
++      { encoding: "utf8", maxBuffer: 1 << 30, ...options },
+       (error, stdout, stderr) =>
+         resolve({
+           status: error ? (typeof error.code === "number" ? error.code : null) : 0,
+@@ -162,7 +162,7 @@ const runToFiles = (
+     for (const f of files) fds.push(fs.openSync(f, "w"));
+     let child: ChildProcess;
+     try {
+-      child = spawn(file, args, { ...options, stdio: ["ignore", ...fds], windowsHide: true });
++      child = spawn(file, args, { ...options, stdio: ["ignore", ...fds] });
+     } finally {
+       for (const fd of fds) fs.closeSync(fd);
+     }
 diff --git a/skills/statechart/scripts/statechart b/skills/statechart/scripts/statechart
 index 7d3aeb8c219bf20aea4cbc321892fca9cbd582f1..df66b25fc5e50449f4017011b333fa7f2784a551 100755
 --- a/skills/statechart/scripts/statechart
@@ -6629,6 +6693,28 @@ index 7d3aeb8c219bf20aea4cbc321892fca9cbd582f1..df66b25fc5e50449f4017011b333fa7f
 -echo "statechart needs Node 22.18 to 22.x, Node 23.6 or later, Bun 1.1.5 or later, or Deno 2.0 or later." >&2
 +echo "statechart needs Node 22.23.5 to 22.x, Node 24.22.3 to 24.x, Node 26.13.1 or later, Bun 1.1.5 or later, or Deno 2.0 or later." >&2
  exit 127
+diff --git a/skills/statechart/scripts/statechart.ts b/skills/statechart/scripts/statechart.ts
+index 43ee983edfa7b1fa76ddab07e0e99cba897373b9..68e36ffff1d486c0e92ea8c94163b51035ec68f2 100644
+--- a/skills/statechart/scripts/statechart.ts
++++ b/skills/statechart/scripts/statechart.ts
+@@ -122,15 +122,10 @@ try {
+     const toJanitor = janitor.stdin;
+     toJanitor?.on("error", () => {});
+     const exited = new Promise<number>((resolve) =>
+-      worker.on("exit", (code) => {
+-        toJanitor?.write("exited\n");
+-        resolve(code ?? 2);
+-      }),
++      worker.on("exit", (code) => resolve(code ?? 2)),
+     );
+     await Promise.race([stopped, exited]);
+-    const running = worker.exitCode === null && worker.signalCode === null;
+-    const groupOutlivesWorker = process.platform !== "win32";
+-    if (worker.pid !== undefined && (running || groupOutlivesWorker)) await killGroup(worker.pid);
++    if (worker.pid !== undefined) killGroup(worker.pid);
+     const verdict = await exited;
+     if (stop) {
+       console.error(`${stop} stopped the check, so the command wrote nothing.`);
 diff --git a/skills/statechart/scripts/test/cli.test.ts b/skills/statechart/scripts/test/cli.test.ts
 index ee80722d6fdbb1e3c091c0c9f6f981636f61a264..27497b05975efe9eea9af5fe4f5f2e0650c2a63a 100644
 --- a/skills/statechart/scripts/test/cli.test.ts
