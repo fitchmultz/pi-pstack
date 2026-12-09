@@ -17,7 +17,7 @@ All four scripts strip ambient `GH_TOKEN`/`GITHUB_TOKEN` and route through `watc
 
 ## Watch a PR (`watch-pr.mjs`)
 
-Run one background watcher per PR via `background_command`, then do other work or end the turn (never poll the job):
+Run one background watcher per PR via `background_command`, then do other work or end the turn (never poll the job; on hosts without `background_command`, run via `bash` with `--timeout` below the tool deadline):
 
 ```json
 {"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-pr.mjs https://github.com/OWNER/REPO/pull/123 --sha HEAD_SHA --interval 60"}
@@ -59,7 +59,7 @@ EOF
 node SKILL_DIRECTORY/scripts/pr-threads.mjs https://github.com/OWNER/REPO/pull/123 --patch-body edits.json
 ```
 
-- Pass `expectedLatestCommentId` (from `--list --json` `latestComment.id`) when resolving an existing multi-comment thread without posting a new reply; the script rechecks before resolving so concurrent replies are not buried.
+- Pass `expectedLatestCommentId` (from `--list --json` `latestComment.id`) when resolving an existing multi-comment thread in `--batch`; the script rechecks before posting/resolving so concurrent replies are not buried.
 - Inspect batch JSON receipts (`ok`, `blocked`, `partial`, `uncertain`, `notAttempted`); never re-post a `partial` item's reply when only resolution needs a retry.
 - Exit codes: `0` success, `7` GitHub error or incomplete batch item, `64` usage/patch/config error.
 

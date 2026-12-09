@@ -6822,7 +6822,7 @@ index 583fe48499c8f8f71bd2deef4228d1f0129c03c7..3437467331de58a0f302b977c940eaf0
  Rule numbers are stable ids that other skills cite. A removed rule leaves a gap.
 diff --git a/skills/watch-pr/SKILL.md b/skills/watch-pr/SKILL.md
 new file mode 100644
-index 0000000000000000000000000000000000000000..f51cb8fa1928fb7ff68ccbb68b98af0b7540d93e
+index 0000000000000000000000000000000000000000..2ba3904e89c10a2815348c1b8763be46441cf148
 --- /dev/null
 +++ b/skills/watch-pr/SKILL.md
 @@ -0,0 +1,83 @@
@@ -6845,7 +6845,7 @@ index 0000000000000000000000000000000000000000..f51cb8fa1928fb7ff68ccbb68b98af0b
 +
 +## Watch a PR (`watch-pr.mjs`)
 +
-+Run one background watcher per PR via `background_command`, then do other work or end the turn (never poll the job):
++Run one background watcher per PR via `background_command`, then do other work or end the turn (never poll the job; on hosts without `background_command`, run via `bash` with `--timeout` below the tool deadline):
 +
 +```json
 +{"action":"start","command":"node SKILL_DIRECTORY/scripts/watch-pr.mjs https://github.com/OWNER/REPO/pull/123 --sha HEAD_SHA --interval 60"}
@@ -6887,7 +6887,7 @@ index 0000000000000000000000000000000000000000..f51cb8fa1928fb7ff68ccbb68b98af0b
 +node SKILL_DIRECTORY/scripts/pr-threads.mjs https://github.com/OWNER/REPO/pull/123 --patch-body edits.json
 +```
 +
-+- Pass `expectedLatestCommentId` (from `--list --json` `latestComment.id`) when resolving an existing multi-comment thread without posting a new reply; the script rechecks before resolving so concurrent replies are not buried.
++- Pass `expectedLatestCommentId` (from `--list --json` `latestComment.id`) when resolving an existing multi-comment thread in `--batch`; the script rechecks before posting/resolving so concurrent replies are not buried.
 +- Inspect batch JSON receipts (`ok`, `blocked`, `partial`, `uncertain`, `notAttempted`); never re-post a `partial` item's reply when only resolution needs a retry.
 +- Exit codes: `0` success, `7` GitHub error or incomplete batch item, `64` usage/patch/config error.
 +
