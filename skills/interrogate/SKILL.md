@@ -11,7 +11,7 @@ Adversaries try to break a change or a design. A finding survives only when a ru
 
 ## Frame
 
-The scope is what the user names. Otherwise it is the branch diff from its merge base with the base branch, through the working tree. State the intent with the **in-your-own-words** skill, from the user's message, the commits, and the PR description. Ask the user when the intent is unclear.
+The scope is what the user names; otherwise it is the branch diff from its merge base with the base branch through the working tree. Infer intent from the user's message, commits, and PR description; ask only when intent is genuinely ambiguous.
 
 ## Attack passes
 
@@ -27,6 +27,4 @@ Skip arena Phases C, D, and E. Attack passes find different failures, so the ver
 
 ## Output
 
-- **Intent**: the restatement.
-- **Findings**: for each verified finding, the command, its output, how it breaks the intent, and the review lens that found it. Say "no verified findings" when none survive.
-- **Dropped**: for each lens, the count of dropped findings and why. State whether the passes were independent or self-performed.
+Return terse ranked verified findings (or `"no verified findings"`), stating what breaks, the repro command + key failure output, and whether passes were independent or self-performed. Keep full command logs and dropped-finding breakdowns in a note or report file when writable rather than dumping them into chat.

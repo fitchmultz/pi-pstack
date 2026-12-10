@@ -10,4 +10,4 @@
 6. **Confirm readiness.** Required checks must be green on the current head, required reviews and protections satisfied, and relevant threads resolved. Report any real blocker. Babysitting itself does not override a user's no-merge hold or a forge-enforced approval.
 7. **Continue authorized delivery.** If merging is authorized, follow **shipping** and monitor required post-merge gates. Otherwise stop at the user's stated boundary.
 
-**Reply:** each PR's current head, checks, review and thread status, fixes or rebuttals, remaining blockers, and merge boundary.
+**Reply:** terse PR outcome (merged/ready/blocked), PR link, and any real blocker requiring the user.

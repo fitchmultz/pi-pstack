@@ -24,4 +24,4 @@ Follow [the Pi execution contract](../../../docs/harness/pi.md) for delegated or
 6. **Verify the chain from transcripts, not self-report.** Read each available candidate transcript through its actual provider or session history. Do not search unrelated workspaces or private chats. Grade chain-following from the files actually read and the code shape. Report a missing transcript as a gap.
 7. **Read every candidate output yourself** end to end. Compare to the judge's verdict. Disagreement means a model is biased or the rubric is ambiguous. Synthesize.
 
-**Reply:** variant under test, rubric, per-candidate notes, judge's verdict, your synthesis, and a recommendation for whether to promote the variant.
+**Reply:** terse verdict, key metric/score summary, and one clear recommendation (keep full rubric and per-candidate breakdown in a doc or note).

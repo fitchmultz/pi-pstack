@@ -8,4 +8,4 @@
 4. Plan verification that matches the change and its user-facing consequences: relevant unit checks, real user-flow or runtime proof on the actual surface, and performance measurements (metric, probe, baseline, failure rule) when the task or observed risk requires them. State why a category is not applicable rather than inventing lanes, thresholds, or baselines. Preserve the project's required checks, reviews, branch protections, screenshots, approvals, and user holds. Use independent reviewers when available; otherwise plan the same real checks and label self-verification. A missing real driver or scheduler is a named gap, not a simulated pass.
 5. Hand back the plan path and stop if the request is plan-only; otherwise continue under the user's existing authorization.
 
-**Reply:** the plan path, the PR ids with their dependencies and actual review gates, and what stays unproven.
+**Reply:** plan file path, terse scope summary, and any real user decision (keep the PR dependency breakdown in the plan file).

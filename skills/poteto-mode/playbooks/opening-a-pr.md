@@ -14,4 +14,4 @@ Follow the [Pi execution contract](../../../docs/harness/pi.md) and the reposito
 
 **Readiness and follow-through.** Open PRs ready for review unless a draft was requested. Start available CI and review watches in the same turn; address failing checks and actionable findings, or give an evidence-backed rebuttal. Resolve threads when appropriate. Do not wait for unrelated slow checks before fixing a known failure. Honor actual approvals, branch protections, user holds, and `autopilot-stack`'s no-merge rule. Continue through the authorized delivery and post-merge gates rather than stopping at PR creation.
 
-**Reply:** the PR link, scope, verification, outstanding gates, and any explicit merge hold.
+**Reply:** PR link, terse `Now → After` outcome, and any active watcher or explicit hold.

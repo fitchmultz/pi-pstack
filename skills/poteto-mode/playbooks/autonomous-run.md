@@ -9,4 +9,4 @@
 5. Checkpoint meaningful iterations through **show-me-your-work**.
 6. Stop when the predicate is met or a genuine blocker remains. Do not relax the predicate to declare victory.
 
-**Reply:** the exit condition, iterations run, what landed, what was discarded, and the final predicate state.
+**Reply:** terse outcome against the exit predicate and what landed (keep iteration history in the decision trail).
