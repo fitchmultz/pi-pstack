@@ -1,6 +1,6 @@
 # pi-pstack repository rules
 
-- Target Apple Silicon macOS, Linux, and Android/Termux only; Windows and Intel macOS are unsupported.
+- Apple Silicon macOS and Linux are actively tested. Windows (`win32`) support is best-effort and is not tested in CI; file an issue or PR if you hit a Windows issue.
 
 - Never hand-edit `vendor/pstack/` or `upstream.json`; stage upstream updates via `scripts/sync-pstack.mjs`.
 - When changing Pi-adapted resources under `skills/` or `agents/`, run `npm run record:overlay` so `pi/overlays/pstack.patch` stays in sync.
