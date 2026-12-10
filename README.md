@@ -20,6 +20,8 @@ Requires Pi 1.9.0 or later and Node `>=24.22.3 <25 || >=26.13.1`, including the 
 pi install git:github.com/fitchmultz/pi-pstack
 ```
 
+Apple Silicon macOS and Linux are actively tested. Windows (`win32`) support is best-effort and is not tested in CI; file an issue or PR if you hit a Windows issue.
+
 The supported hosts are the latest official Pi release and the current `fitchmultz/pi` fork revision. Older Pi releases and other forks are not compatibility targets; the exact tested revisions are listed under [Maintenance](#exact-hosts-and-the-configured-provider).
 
 ## Standalone use and optional integrations

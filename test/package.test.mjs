@@ -22,6 +22,7 @@ test("package manifest exposes skills, extension, and subagent profiles", () => 
   assert.equal(existsSync(path.join(root, "CLAUDE.md")), false, "CLAUDE.md must not shadow AGENTS.md");
   const manifest = JSON.parse(readFileSync(path.join(root, "package.json"), "utf8"));
   const upstream = JSON.parse(readFileSync(path.join(root, "upstream.json"), "utf8"));
+  assert.deepEqual(manifest.os, ["darwin", "linux", "android", "win32"]);
   assert.deepEqual(manifest.pi.skills, ["./skills"]);
   assert.deepEqual(manifest.pi.extensions, ["./extensions/index.js"]);
   assert.deepEqual(manifest.pi.subagents.agents, ["./agents"]);

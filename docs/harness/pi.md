@@ -2,6 +2,8 @@
 
 Read this adapter once when following a pstack skill in a session; reuse it until the relevant instructions change. `<pstack>` is the package directory containing `skills/`, `agents/`, and `docs/`. These Pi instructions override automatic workflow triggers and Cursor-specific tool, profile, model, and path assumptions in the upstream text, including its references and playbooks. Repository `AGENTS.md`, user authority, and safety requirements still take precedence.
 
+Apple Silicon macOS and Linux are actively tested. Windows (`win32`) support is best-effort and is not tested in CI; file an issue or PR if you hit a Windows issue.
+
 ## Task scope and workflow selection
 
 These rules override poteto-mode's Non-negotiables triggers and automatic specialist steps in its playbooks.
