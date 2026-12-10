@@ -8,4 +8,4 @@ Follow the [Pi execution contract](../../../docs/harness/pi.md). Preserve active
 4. **Remove and verify.** Use `git worktree remove` on the confirmed paths, then re-list and record reclaimed space. Do not force-remove unrelated artifacts or delete session journals.
 5. **Other storage.** Inspect simulators, build artifacts, and caches only within the requested cleanup scope. Delete user state or shared resources only with the required authorization; never assume an entire class of data is disposable.
 
-**Reply:** space before and after, worktrees removed, and why each held-back candidate remains.
+**Reply:** space reclaimed, count removed, and any dirty/active worktrees preserved.

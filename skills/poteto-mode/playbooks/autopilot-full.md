@@ -10,4 +10,4 @@
 6. **Supervise until done.** Use available completion notifications or finite watchers. For recurring unattended supervision use a real scheduler or long-lived host and report any missing capability. A stopped parent cannot keep reasoning. Inspect actual state before repeating an uncertain launch or mutation.
 7. **Honor a stop immediately.** Propagate the hold to active workers, preserve their state, and resume only when the hold is released.
 
-**Reply:** each PR's live state and verdict, what merged, open operator gates, and follow-ups, with links to PRs and trails.
+**Reply:** terse summary of what merged, PR links, and any real blocker or operator gate (keep full trails and check matrices in files/PRs).

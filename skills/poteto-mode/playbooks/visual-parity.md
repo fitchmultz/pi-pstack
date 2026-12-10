@@ -10,4 +10,4 @@ Follow [the Pi execution contract](../../../docs/harness/pi.md) for delegated or
 4. Verify each component against its baseline via image diff on the real matching surface. A nonzero diff is a fail. Investigate and iterate until the diff is zero; report a missing real driver.
 5. Run **Opening a PR** per component or per safe batch.
 
-**Reply:** components migrated, the diff result for each, the baseline harness location, what's left.
+**Reply:** terse migration count/diff verdict, PR link, and what remains (keep per-component tables in the PR or a note).

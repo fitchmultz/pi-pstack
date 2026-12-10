@@ -8,9 +8,9 @@ Classify each Bugbot thread before acting:
 
 - `fix`: The comment identifies a plausible correctness, security, privacy, data loss, auth, billing, migration, idempotency, race, or shipped-behavior issue. Fix it in the lowest owning PR, then reply with the commit SHA and resolve the thread.
 - `dismiss`: The comment matches a documented low-risk noisy pattern, and the current code/context proves the concern does not need a code change. Reply with a short reason and resolve the thread.
-- `ask`: The comment is novel, high-severity, security/privacy/data-related, or ambiguous. Ask the user instead of guessing.
+- `ask`: Fixing the comment would change product intent, cross an approval boundary, or depend on genuine owner ambiguity that code and tests cannot settle.
 
-When in doubt, ask. Skipping a noisy code-quality comment is cheap; skipping a real data or security bug is not.
+When in doubt on a correctness, data, or security comment, verify it against the live code and tests and fix real defects rather than auto-skipping or pausing for permission.
 
 ## Learned pattern format
 
@@ -72,16 +72,16 @@ Use `candidate` for one or two examples. Use `recurring` after multiple real dis
 - Do not skip when: The only evidence is a human saying "false positive" on a high-risk issue without explanation.
 - Example signal: A file-naming rule comment whose body says the file is already compliant.
 
-## Ask by default
+## Never auto-skip (verify and fix first)
 
-Do not auto-skip these categories, even if a previous PR dismissed something similar:
+Do not auto-skip these categories, even if a previous PR dismissed something similar—verify against code and tests, fix real defects directly, and ask only when changing product intent or crossing an approval gate:
 
 - Security, privacy, auth, billing, data retention, training-data, and permission-boundary findings.
 - High-severity findings.
 - Migration, schema, idempotency, concurrency, and cross-system behavior findings.
 - Comments where the suggested fix is small and clearly reduces risk without changing product intent.
 
-Historical data showed humans sometimes dismiss security/data-flow comments. Treat those as owner judgment calls, not team-wide skip rules.
+Historical data showed humans sometimes dismiss security/data-flow comments. Treat dismissals in those areas as owner judgment calls, never team-wide skip rules.
 
 ## Candidate learnings from recent babysits
 

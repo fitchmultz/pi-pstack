@@ -16,4 +16,4 @@ Follow [the Pi execution contract](../../../docs/harness/pi.md) for delegated or
 
 Adjust the plan when evidence changes the dependencies or scope.
 
-**Reply:** what changed, material design choices, verification, and any open decision.
+**Reply:** terse `Now → After` outcome, PR link, and any open user decision.

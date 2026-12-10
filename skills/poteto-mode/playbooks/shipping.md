@@ -9,4 +9,4 @@
 5. **Monitor delivery.** Use the available finite CI and merge watchers, inspect stalls, and continue through required post-merge checks or deployment. Recurring unattended wakes require a real scheduler or long-lived host; do not assume a stopped Pi parent continues watching.
 6. **Stop at the verified ceiling.** Extending the run requires verification of the next PR. Never merge an `autopilot-stack` hold.
 
-**Reply:** the verified run and ceiling, each verdict and who produced it, what landed and how it was confirmed, and the next gap.
+**Reply:** terse summary of what landed, PR links, and any remaining blocker.

@@ -101,9 +101,7 @@ Delegate when an independent perspective or parallel work helps. Otherwise perfo
 
 ## Writing the reply
 
-Lead with the result, its effect on the user, and any action they need to take. Explain material decisions and limitations. Include verification and delivery status when relevant, with links to supporting evidence.
-
-Write natural sentences and use the structure that makes the answer easiest to read. Playbook reply lists are reminders of useful information, not mandatory headings. Omit inapplicable fields and routine process narration. Keep detailed logs in the evidence record unless the user asks for them or a failure needs the detail.
+Lead with the outcome (`Now → After` when behavior changed) in 1–3 short sentences or 3–6 terse bullets, plus any real blocker or required user action. Omit restatements of the ask, process narration, tables, and internal plumbing unless needed to act; put detailed matrices, traces, and logs in repo files, PR bodies, trails, or notes.
 
 Distinguish observed behavior from inference. Never invent citations or claim checks, independent review, or delivery that did not happen.
 
