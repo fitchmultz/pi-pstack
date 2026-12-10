@@ -490,7 +490,7 @@ index 4b2a476a9017863032c8dba9d12f0a2026943292..edd9b2a537787cfd12429c047b3b66e8
 +
  Restate in your own words what you think the user's goals are and what problem they're trying to solve.
 diff --git a/skills/interrogate/SKILL.md b/skills/interrogate/SKILL.md
-index 169f5b478f4cb53a4c5ab6046576034b4b07cfe8..fd95c4c07381d24e0bb2bc037f3ede41f4c63848 100644
+index 169f5b478f4cb53a4c5ab6046576034b4b07cfe8..a40999ba2bf6f75bbaca0bb2435f37eda1b56606 100644
 --- a/skills/interrogate/SKILL.md
 +++ b/skills/interrogate/SKILL.md
 @@ -1,20 +1,21 @@
@@ -509,7 +509,8 @@ index 169f5b478f4cb53a4c5ab6046576034b4b07cfe8..fd95c4c07381d24e0bb2bc037f3ede41
  
  ## Frame
  
- The scope is what the user names. Otherwise it is the branch diff from its merge base with the base branch, through the working tree. State the intent with the **in-your-own-words** skill, from the user's message, the commits, and the PR description. Ask the user when the intent is unclear.
+-The scope is what the user names. Otherwise it is the branch diff from its merge base with the base branch, through the working tree. State the intent with the **in-your-own-words** skill, from the user's message, the commits, and the PR description. Ask the user when the intent is unclear.
++The scope is what the user names; otherwise it is the branch diff from its merge base with the base branch through the working tree. Infer intent from the user's message, commits, and PR description; ask only when intent is genuinely ambiguous.
  
 -## Fan out
 +## Attack passes
@@ -519,7 +520,7 @@ index 169f5b478f4cb53a4c5ab6046576034b4b07cfe8..fd95c4c07381d24e0bb2bc037f3ede41
  
  > Break this change. Prove each finding with a run against the real code, such as a failing test, a repro script, or command output that shows the wrong behavior. For a design or plan, run a prototype or probe the current tree. Keep repros in your own worktree. Report each finding with a title, the exact command, the output it printed, and the output the intent requires. Leave out anything you did not run. That covers style, naming, structure, and risks that need a future change to matter. No findings is a valid result.
  
-@@ -22,10 +23,10 @@ Run Phase A steps 3 and 4 and Phase B of the **arena** skill, with four changes.
+@@ -22,10 +23,8 @@ Run Phase A steps 3 and 4 and Phase B of the **arena** skill, with four changes.
  
  Verify each finding per arena Phase F by rerunning its command. Keep a finding when the output shows the failure and the failure breaks the intent. Drop the rest. Merge findings that share a root cause.
  
@@ -528,11 +529,10 @@ index 169f5b478f4cb53a4c5ab6046576034b4b07cfe8..fd95c4c07381d24e0bb2bc037f3ede41
  
  ## Output
  
- - **Intent**: the restatement.
+-- **Intent**: the restatement.
 -- **Findings**: for each verified finding, the command, its output, how it breaks the intent, and the adversaries that found it. Say "no verified findings" when none survive.
 -- **Dropped**: for each adversary, the count of dropped findings and why.
-+- **Findings**: for each verified finding, the command, its output, how it breaks the intent, and the review lens that found it. Say "no verified findings" when none survive.
-+- **Dropped**: for each lens, the count of dropped findings and why. State whether the passes were independent or self-performed.
++Return terse ranked verified findings (or `"no verified findings"`), stating what breaks, the repro command + key failure output, and whether passes were independent or self-performed. Keep full command logs and dropped-finding breakdowns in a note or report file when writable rather than dumping them into chat.
 diff --git a/skills/ketchup-video/SKILL.md b/skills/ketchup-video/SKILL.md
 index c0c614288dea9f413a418064d7e7d37791dd9e5e..b2be1b43129c22e6b85ff92203f516f996d019f6 100644
 --- a/skills/ketchup-video/SKILL.md
@@ -1270,7 +1270,7 @@ index cc7a4e6828f5bfc3bcbf5954876358074718f45c..2318dff237e3b879e58da244f249d179
 +- `/skill:reflect capture what we learned so the next run doesn't repeat it.` Approve only edits that change a future decision.
 +- `/skill:bro` restates the last reply in plain words.
 diff --git a/skills/poteto-mode/SKILL.md b/skills/poteto-mode/SKILL.md
-index 82a1941713eb18905b93f7c5b2004664f6722898..1e3054c3c9673218c1ffb2cca39ccba249474faf 100644
+index 82a1941713eb18905b93f7c5b2004664f6722898..28398d88bdeda3cdb0c1cd4751dc7139572a2e62 100644
 --- a/skills/poteto-mode/SKILL.md
 +++ b/skills/poteto-mode/SKILL.md
 @@ -1,49 +1,57 @@
@@ -1374,7 +1374,7 @@ index 82a1941713eb18905b93f7c5b2004664f6722898..1e3054c3c9673218c1ffb2cca39ccba2
  
  **Session overrides:** "Don't stop" / "going to bed" / "run until done" / "be fully autonomous" → keep going.
  
-@@ -83,28 +91,47 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
+@@ -83,28 +91,45 @@ Read the leaf skill in full for any principle you apply. Each entry names when i
  
  ## Subagents
  
@@ -1401,9 +1401,7 @@ index 82a1941713eb18905b93f7c5b2004664f6722898..1e3054c3c9673218c1ffb2cca39ccba2
  ## Writing the reply
  
 -Write short declarative sentences with no long dash and no colon as a connector. Lead with what changes for the user. Give each claim its evidence or a label (measured, inferred, or guess). Never hand the human a check you could run.
-+Lead with the result, its effect on the user, and any action they need to take. Explain material decisions and limitations. Include verification and delivery status when relevant, with links to supporting evidence.
-+
-+Write natural sentences and use the structure that makes the answer easiest to read. Playbook reply lists are reminders of useful information, not mandatory headings. Omit inapplicable fields and routine process narration. Keep detailed logs in the evidence record unless the user asks for them or a failure needs the detail.
++Lead with the outcome (`Now → After` when behavior changed) in 1–3 short sentences or 3–6 terse bullets, plus any real blocker or required user action. Omit restatements of the ask, process narration, tables, and internal plumbing unless needed to act; put detailed matrices, traces, and logs in repo files, PR bodies, trails, or notes.
 +
 +Distinguish observed behavior from inference. Never invent citations or claim checks, independent review, or delivery that did not happen.
  
@@ -1438,10 +1436,10 @@ index 82a1941713eb18905b93f7c5b2004664f6722898..1e3054c3c9673218c1ffb2cca39ccba2
 +- **Worktree and simulator cleanup.** Reclaiming local disk by pruning merged or abandoned git worktrees and stale iOS simulators ("what's using my disk", "clean up worktrees", "prune safe-to-prune worktrees", "free up space", "delete old simulators"). File: `playbooks/worktree-cleanup.md`.
 +- **Opening a PR.** Invoked at the end of every other playbook.
 diff --git a/skills/poteto-mode/playbooks/authoring-a-skill.md b/skills/poteto-mode/playbooks/authoring-a-skill.md
-index 8c5a55a44f5e95bba92f652da0ac87e941c49538..081ce8f7c0db9313d84e5294f4492ede6877dfea 100644
+index 8c5a55a44f5e95bba92f652da0ac87e941c49538..4c6211d9ef1fdd03088c385304b43ff44f91e026 100644
 --- a/skills/poteto-mode/playbooks/authoring-a-skill.md
 +++ b/skills/poteto-mode/playbooks/authoring-a-skill.md
-@@ -1,8 +1,10 @@
+@@ -1,12 +1,14 @@
  ### Authoring or modifying a skill
  
 +Follow [the Pi execution contract](../../../docs/harness/pi.md) for delegated or inline work, real prerequisites, and existing user gates.
@@ -1453,8 +1451,13 @@ index 8c5a55a44f5e95bba92f652da0ac87e941c49538..081ce8f7c0db9313d84e5294f4492ede
  2. Validate the skill: frontmatter has `name` and `description`, referenced files exist, cross-skill links resolve.
  3. Test cases if structural. Skip if subjective.
  4. Run **Opening a PR**.
+ 
+ When in doubt, delete. Keep only prose that changes a decision. Tell it to do the thing and skip the reason. Explain only when the rule is confusing without one. Match tone to scope. Point at structural sources (types, READMEs, config) per the **encode-lessons-in-structure** principle skill. Delegate to other skills by path. Don't restate. A workflow you keep hitting but isn't captured → propose a new skill.
+ 
+-**Reply:** summary of the skill, key design decisions, validation notes.
++**Reply:** terse `Now → After` summary and PR/file link.
 diff --git a/skills/poteto-mode/playbooks/autonomous-run.md b/skills/poteto-mode/playbooks/autonomous-run.md
-index 853f9ecad2531610c4df1d8caf3621cb29240d6d..107baba48d832241dd1180ab324762f3421f116c 100644
+index 853f9ecad2531610c4df1d8caf3621cb29240d6d..a486ad595df4bf4ca82867e9976a6240c1a39f10 100644
 --- a/skills/poteto-mode/playbooks/autonomous-run.md
 +++ b/skills/poteto-mode/playbooks/autonomous-run.md
 @@ -1,13 +1,12 @@
@@ -1478,9 +1481,9 @@ index 853f9ecad2531610c4df1d8caf3621cb29240d6d..107baba48d832241dd1180ab324762f3
 +6. Stop when the predicate is met or a genuine blocker remains. Do not relax the predicate to declare victory.
  
 -**Reply:** the exit condition, iterations run, what landed, what was discarded, final predicate state.
-+**Reply:** the exit condition, iterations run, what landed, what was discarded, and the final predicate state.
++**Reply:** terse outcome against the exit predicate and what landed (keep iteration history in the decision trail).
 diff --git a/skills/poteto-mode/playbooks/autopilot-full.md b/skills/poteto-mode/playbooks/autopilot-full.md
-index be91d5ac4108da00f1a9626d7af9892b2a2361eb..416764c05bfbc2aac4ead91e4494b40829116d7e 100644
+index be91d5ac4108da00f1a9626d7af9892b2a2361eb..c148bba0fd7b29dba1f3923b10ad13f77e78567c 100644
 --- a/skills/poteto-mode/playbooks/autopilot-full.md
 +++ b/skills/poteto-mode/playbooks/autopilot-full.md
 @@ -1,25 +1,13 @@
@@ -1517,9 +1520,9 @@ index be91d5ac4108da00f1a9626d7af9892b2a2361eb..416764c05bfbc2aac4ead91e4494b408
 -7. **Stand down at once on the operator's stop.** A hold reaches every owner as a zero-writes order. Each reports where it stands and keeps its brief until the operator releases it.
 -
 -**Reply:** catch the operator up per the **ketchup** skill, covering each PR's state and verdict, what merged, countersigns and why, open operator gates, and parked follow-ups, with links to each PR and the trails.
-+**Reply:** each PR's live state and verdict, what merged, open operator gates, and follow-ups, with links to PRs and trails.
++**Reply:** terse summary of what merged, PR links, and any real blocker or operator gate (keep full trails and check matrices in files/PRs).
 diff --git a/skills/poteto-mode/playbooks/autopilot-stack.md b/skills/poteto-mode/playbooks/autopilot-stack.md
-index 2cca41205ce59089b2a61f9691e0f46c572a0e04..41c5990f804f0c16adbdb7483969a4fe157ced13 100644
+index 2cca41205ce59089b2a61f9691e0f46c572a0e04..ef7ffa62f62b5d2ec6f30017f1d868dbfb27ca97 100644
 --- a/skills/poteto-mode/playbooks/autopilot-stack.md
 +++ b/skills/poteto-mode/playbooks/autopilot-stack.md
 @@ -1,8 +1,9 @@
@@ -1535,9 +1538,9 @@ index 2cca41205ce59089b2a61f9691e0f46c572a0e04..41c5990f804f0c16adbdb7483969a4fe
 +3. **Keep verification honest.** Use an independent reviewer when available. Otherwise run the same real checks and user flows yourself and record `PASS (self-verified)`. Preserve real protections, approvals, and holds.
  
 -**Reply:** list each PR with its verdict, in place of what merged.
-+**Reply:** list each PR with its live state and verdict, and state that the operator will merge.
++**Reply:** terse list of verified PR links ready for operator merge and any real blocker.
 diff --git a/skills/poteto-mode/playbooks/babysit.md b/skills/poteto-mode/playbooks/babysit.md
-index 0685ac21d6a88edbc77d53dd2e5576ea2e3e6f8a..dbd50adba7d02c393525580fd577a082b12783c9 100644
+index 0685ac21d6a88edbc77d53dd2e5576ea2e3e6f8a..26f6e8ac71b24e7912da8062b6c8169c2f26eda6 100644
 --- a/skills/poteto-mode/playbooks/babysit.md
 +++ b/skills/poteto-mode/playbooks/babysit.md
 @@ -1,10 +1,13 @@
@@ -1560,7 +1563,7 @@ index 0685ac21d6a88edbc77d53dd2e5576ea2e3e6f8a..dbd50adba7d02c393525580fd577a082
 +6. **Confirm readiness.** Required checks must be green on the current head, required reviews and protections satisfied, and relevant threads resolved. Report any real blocker. Babysitting itself does not override a user's no-merge hold or a forge-enforced approval.
 +7. **Continue authorized delivery.** If merging is authorized, follow **shipping** and monitor required post-merge gates. Otherwise stop at the user's stated boundary.
 +
-+**Reply:** each PR's current head, checks, review and thread status, fixes or rebuttals, remaining blockers, and merge boundary.
++**Reply:** terse PR outcome (merged/ready/blocked), PR link, and any real blocker requiring the user.
 diff --git a/skills/poteto-mode/playbooks/bug-fix.md b/skills/poteto-mode/playbooks/bug-fix.md
 index 0e9e734ed6e940a7ac512befb73f03bb7e6a150c..92d3f8039bc19d6ca74acf74c34abbb4ecaa5a5c 100644
 --- a/skills/poteto-mode/playbooks/bug-fix.md
@@ -1590,7 +1593,7 @@ index 0e9e734ed6e940a7ac512befb73f03bb7e6a150c..92d3f8039bc19d6ca74acf74c34abbb4
 -**Reply:** what was broken, root cause, fix, how you verified. Paste failing-then-passing repro output verbatim.
 +**Reply:** what was broken, its cause, the fix, and how you verified it. Link the repro evidence; include raw output when it explains a remaining failure.
 diff --git a/skills/poteto-mode/playbooks/eval.md b/skills/poteto-mode/playbooks/eval.md
-index 5e5762500dec34b63219c9002161215fb45ec438..45134af7997b8d2d7d636944083a7306bc533b1e 100644
+index 5e5762500dec34b63219c9002161215fb45ec438..40efe16a6bcee1072233e33f5e1cd606d5a9b9b7 100644
 --- a/skills/poteto-mode/playbooks/eval.md
 +++ b/skills/poteto-mode/playbooks/eval.md
 @@ -1,5 +1,7 @@
@@ -1613,9 +1616,10 @@ index 5e5762500dec34b63219c9002161215fb45ec438..45134af7997b8d2d7d636944083a7306
 +6. **Verify the chain from transcripts, not self-report.** Read each available candidate transcript through its actual provider or session history. Do not search unrelated workspaces or private chats. Grade chain-following from the files actually read and the code shape. Report a missing transcript as a gap.
  7. **Read every candidate output yourself** end to end. Compare to the judge's verdict. Disagreement means a model is biased or the rubric is ambiguous. Synthesize.
  
- **Reply:** variant under test, rubric, per-candidate notes, judge's verdict, your synthesis, and a recommendation for whether to promote the variant.
+-**Reply:** variant under test, rubric, per-candidate notes, judge's verdict, your synthesis, and a recommendation for whether to promote the variant.
++**Reply:** terse verdict, key metric/score summary, and one clear recommendation (keep full rubric and per-candidate breakdown in a doc or note).
 diff --git a/skills/poteto-mode/playbooks/feature.md b/skills/poteto-mode/playbooks/feature.md
-index 27d76a56eb074ed1d8910b289b318d1aa0b80c0a..5ccc297d7e4f179de59dbceca921ee3eb51e8f3f 100644
+index 27d76a56eb074ed1d8910b289b318d1aa0b80c0a..88ef8efdb9d45c262930d7962c2cb8db350d6456 100644
 --- a/skills/poteto-mode/playbooks/feature.md
 +++ b/skills/poteto-mode/playbooks/feature.md
 @@ -1,21 +1,19 @@
@@ -1649,9 +1653,9 @@ index 27d76a56eb074ed1d8910b289b318d1aa0b80c0a..5ccc297d7e4f179de59dbceca921ee3e
 +Adjust the plan when evidence changes the dependencies or scope.
  
 -**Reply:** what you built, what you chose and why, the throughput checkpoint, open decisions. Tables for design alternatives.
-+**Reply:** what changed, material design choices, verification, and any open decision.
++**Reply:** terse `Now → After` outcome, PR link, and any open user decision.
 diff --git a/skills/poteto-mode/playbooks/hillclimb.md b/skills/poteto-mode/playbooks/hillclimb.md
-index dbcff8f923eab39976bb2e34b89b328d4385e825..d22d7abc8cdc5a4142ea984e70af484740cac8a1 100644
+index dbcff8f923eab39976bb2e34b89b328d4385e825..d13ec2eff9069f707bb73d4ba60b66a349ffffd8 100644
 --- a/skills/poteto-mode/playbooks/hillclimb.md
 +++ b/skills/poteto-mode/playbooks/hillclimb.md
 @@ -1,15 +1,17 @@
@@ -1675,6 +1679,12 @@ index dbcff8f923eab39976bb2e34b89b328d4385e825..d22d7abc8cdc5a4142ea984e70af4847
     - Measure before and after with the frozen harness, and run the regression gate.
     - Accept only when the metric moves past noise and the gate stays green. Otherwise revert the change in full. A tweak that "might help" is not kept.
     - One commit per accepted fix, staging only the files you changed (`git add <files>`, never `-A`). Log the row either way, kept or reverted.
+@@ -18,4 +20,4 @@ Core discipline: one change, one measurement, keep or revert. Never stack untest
+ 7. Stop when the predicate is met, or when the remaining ideas are marginal and not worth their cost. Don't relax the predicate to meet it, and don't quit while cheap untried hypotheses remain. If you are stuck, surface it instead of spinning.
+ 8. Run **Opening a PR** with the accepted commits stacked in the order they landed.
+ 
+-**Reply:** the metric and target, baseline to final with the percent delta, iterations run (kept vs reverted), each accepted fix on one line, the `decision.tsv` path, and the best idea you would try next if pushed further.
++**Reply:** baseline → final metric delta, PR/`decisions.tsv` link, and crisp verdict (keep per-iteration history in the trail/PR).
 diff --git a/skills/poteto-mode/playbooks/investigation.md b/skills/poteto-mode/playbooks/investigation.md
 index 854d56f69388e24d0d9262cb6b545e1484873ca1..dcdcc83e176bcbec438ec4d993b44cf952ab5534 100644
 --- a/skills/poteto-mode/playbooks/investigation.md
@@ -1697,7 +1707,7 @@ index 854d56f69388e24d0d9262cb6b545e1484873ca1..dcdcc83e176bcbec438ec4d993b44cf9
  No PR, no babysit, no `architect` unless the investigation precedes a code change. If it does, hand back to the user and re-route to Bug fix or Feature.
  
 diff --git a/skills/poteto-mode/playbooks/multi-phase-plan.md b/skills/poteto-mode/playbooks/multi-phase-plan.md
-index 8ddcfc7aec9ab5fc5962b1037d58880e09ca7307..c062761fbfc0abff6536639beee78197116badf7 100644
+index 8ddcfc7aec9ab5fc5962b1037d58880e09ca7307..cda30e4ae7752132c6fa8c538199cd2d182f4d51 100644
 --- a/skills/poteto-mode/playbooks/multi-phase-plan.md
 +++ b/skills/poteto-mode/playbooks/multi-phase-plan.md
 @@ -1,11 +1,11 @@
@@ -1717,9 +1727,9 @@ index 8ddcfc7aec9ab5fc5962b1037d58880e09ca7307..c062761fbfc0abff6536639beee78197
 +5. Hand back the plan path and stop if the request is plan-only; otherwise continue under the user's existing authorization.
  
 -**Reply:** the plan path, the PR ids with their dependencies and the review-gated set, and what stays unproven.
-+**Reply:** the plan path, the PR ids with their dependencies and actual review gates, and what stays unproven.
++**Reply:** plan file path, terse scope summary, and any real user decision (keep the PR dependency breakdown in the plan file).
 diff --git a/skills/poteto-mode/playbooks/opening-a-pr.md b/skills/poteto-mode/playbooks/opening-a-pr.md
-index e7367ed4cc37c48caafcc1b20d1a66146e22976c..a53baeec451ee0763cacd20bf5ae7058cf651d08 100644
+index e7367ed4cc37c48caafcc1b20d1a66146e22976c..299849ee1e1188cf413e4836c0aad01c99a6b4dc 100644
 --- a/skills/poteto-mode/playbooks/opening-a-pr.md
 +++ b/skills/poteto-mode/playbooks/opening-a-pr.md
 @@ -1,9 +1,17 @@
@@ -1743,7 +1753,7 @@ index e7367ed4cc37c48caafcc1b20d1a66146e22976c..a53baeec451ee0763cacd20bf5ae7058
 +
 +**Readiness and follow-through.** Open PRs ready for review unless a draft was requested. Start available CI and review watches in the same turn; address failing checks and actionable findings, or give an evidence-backed rebuttal. Resolve threads when appropriate. Do not wait for unrelated slow checks before fixing a known failure. Honor actual approvals, branch protections, user holds, and `autopilot-stack`'s no-merge rule. Continue through the authorized delivery and post-merge gates rather than stopping at PR creation.
 +
-+**Reply:** the PR link, scope, verification, outstanding gates, and any explicit merge hold.
++**Reply:** PR link, terse `Now → After` outcome, and any active watcher or explicit hold.
 diff --git a/skills/poteto-mode/playbooks/pause-safely.md b/skills/poteto-mode/playbooks/pause-safely.md
 index 9d1c5f8303976fff40de099f7f28185909430c11..77e1791b6b28bec48be9cb042e478660c97abe52 100644
 --- a/skills/poteto-mode/playbooks/pause-safely.md
@@ -1784,10 +1794,10 @@ index f5264c29516b7c6b63369369f58e07c8db5c0773..3290a9276c230f131d87c394f91632c1
  4. Parse and compare the artifacts (JSON to sqlite, diff). "Inconclusive" or wrong-surface is not a pass. Flag it.
  5. Cite the measurement in the PR.
 diff --git a/skills/poteto-mode/playbooks/prototype.md b/skills/poteto-mode/playbooks/prototype.md
-index 18bedc7e9249d180f9198d5b4b13e3817d41d281..a1a34a0291aaa99a3de225e87cae65747dcc3188 100644
+index 18bedc7e9249d180f9198d5b4b13e3817d41d281..18d008ba562d692ff4d89d8dcabf7d79fa166b4a 100644
 --- a/skills/poteto-mode/playbooks/prototype.md
 +++ b/skills/poteto-mode/playbooks/prototype.md
-@@ -1,12 +1,14 @@
+@@ -1,14 +1,16 @@
  ### Prototype
  
 +Follow [the Pi execution contract](../../../docs/harness/pi.md) for delegated or inline work, real prerequisites, and existing user gates.
@@ -1805,11 +1815,14 @@ index 18bedc7e9249d180f9198d5b4b13e3817d41d281..a1a34a0291aaa99a3de225e87cae6574
  4. When comparing alternatives, build them behind one switcher (buttons or a keypress), each variant labeled. This is the **exhaust-the-design-space** principle skill made cheap.
  5. Verify on the matching surface. For a visual decision, screenshot each variant via the control skill and drive the interaction. For a behavioral or timing decision, observe the thing you are deciding by logging the timing, printing the output, or watching the render. The observation is the test here, not an assertion.
  6. Present alternatives, tradeoffs, and a recommendation. The output is the decision plus the throwaway artifact, not shippable code. Hand the chosen direction to **Feature** (or `architect` for the shape) for the real build.
+ 
+-**Reply:** the variants explored, the evidence (screenshots for a visual decision, the observed output or timing for a behavioral one), tradeoffs, your recommendation, and the scratch path. Say plainly that the prototype is throwaway.
++**Reply:** key evidence/screenshots, one clear recommendation, and the throwaway scratch path (keep detailed variant comparisons in a note if long).
 diff --git a/skills/poteto-mode/playbooks/refactoring.md b/skills/poteto-mode/playbooks/refactoring.md
-index d4db06bb057f7b8a7df68d90896d9078a0656938..ef898dcf444e533b5e2f5c872927350df9548a1e 100644
+index d4db06bb057f7b8a7df68d90896d9078a0656938..2c311daf4c91634ef9deb5adb0b61e6306c99e84 100644
 --- a/skills/poteto-mode/playbooks/refactoring.md
 +++ b/skills/poteto-mode/playbooks/refactoring.md
-@@ -1,14 +1,16 @@
+@@ -1,16 +1,18 @@
  ### Refactoring
  
 +Follow [the Pi execution contract](../../../docs/harness/pi.md) for delegated or inline work, real prerequisites, and existing user gates.
@@ -1828,6 +1841,9 @@ index d4db06bb057f7b8a7df68d90896d9078a0656938..ef898dcf444e533b5e2f5c872927350d
  6. Prove behavior is unchanged on the real artifact, not "it compiles" (**principle-prove-it-works**). For larger reshapes, run an equivalence check: a script that diffs old-vs-new outputs, a recorded baseline replayed against the new code, or a smoke run on the matching surface via the relevant control skill.
  7. Confirm the change is worth keeping. The success measure is reduced reader load (**principle-minimize-reader-load**). If the diff does not lower reader load somewhere, revert it.
  8. Rebase into small ordered commits. A subtraction commit, then the reshape, then any follow-on cleanup. Shape them with the **sequence-verifiable-units** principle skill, so each behavior-preserving slice stays green before the next. Run **Opening a PR**.
+ 
+-**Reply:** the structure that changed, the pin you held it against, the equivalence proof, the reader-load delta, what shipped and what got reverted. No new behavior.
++**Reply:** terse summary of what simplified (`Now → After`, zero behavior change) and PR link.
 diff --git a/skills/poteto-mode/playbooks/runtime-forensics.md b/skills/poteto-mode/playbooks/runtime-forensics.md
 index 8364ce4f1e7b0fd006f06c4bd0f70f68a902cdaf..86db0fe1f514035ae55b300658e84cc366e7de1d 100644
 --- a/skills/poteto-mode/playbooks/runtime-forensics.md
@@ -1849,10 +1865,10 @@ index 8364ce4f1e7b0fd006f06c4bd0f70f68a902cdaf..86db0fe1f514035ae55b300658e84cc3
  
  **Reply:** the signal captured, the reduced finding, how you proved the mechanism, the source location, artifact paths. No fix unless asked. Hand back to Bug fix or Perf once the cause is known.
 diff --git a/skills/poteto-mode/playbooks/session-pickup.md b/skills/poteto-mode/playbooks/session-pickup.md
-index fcde2b226265e3597b9ca8681864aa7e0868e464..47bd7bb364f2c676d8e12469b749d3bd506f290e 100644
+index fcde2b226265e3597b9ca8681864aa7e0868e464..7ab61c3a90a395fcea0402d72c236ac5aa25df72 100644
 --- a/skills/poteto-mode/playbooks/session-pickup.md
 +++ b/skills/poteto-mode/playbooks/session-pickup.md
-@@ -1,10 +1,12 @@
+@@ -1,11 +1,13 @@
  ### Session pickup
  
 +Follow [the Pi execution contract](../../../docs/harness/pi.md) for delegated or inline work, real prerequisites, and existing user gates.
@@ -1867,8 +1883,10 @@ index fcde2b226265e3597b9ca8681864aa7e0868e464..47bd7bb364f2c676d8e12469b749d3bd
  4. Route the remaining work to the matching playbook and pick the verdict: continue the execution, ship a finished recommendation, ratify or override a prior conclusion, or postmortem a failed run. The pickup playbook ends here. The routed playbook owns the rest.
  5. Verify the inherited claims against the original goal on the real artifact (the **principle-prove-it-works** skill). A passing prior self-report is not the proof.
  
+-**Reply:** where the prior agent stopped, what you inherited vs redid (ideally nothing redone), the resume point, and the outcome.
++**Reply:** terse outcome from the resumed state (omit pickup narration unless something unexpected happened).
 diff --git a/skills/poteto-mode/playbooks/shipping.md b/skills/poteto-mode/playbooks/shipping.md
-index 8f7e7b9ffbfce6eb81bd0a5eb363a086188d4223..a20d7002e21ba2b2085add47f004d8fae43c5825 100644
+index 8f7e7b9ffbfce6eb81bd0a5eb363a086188d4223..b9bedbb2065dcda22fe15fe1eb89b0e4aed8749c 100644
 --- a/skills/poteto-mode/playbooks/shipping.md
 +++ b/skills/poteto-mode/playbooks/shipping.md
 @@ -1,12 +1,12 @@
@@ -1891,7 +1909,7 @@ index 8f7e7b9ffbfce6eb81bd0a5eb363a086188d4223..a20d7002e21ba2b2085add47f004d8fa
 +6. **Stop at the verified ceiling.** Extending the run requires verification of the next PR. Never merge an `autopilot-stack` hold.
  
 -**Reply:** the verified run and its ceiling, each PR's verdict and who produced it, what landed and how you confirmed it, and what the next gap needs.
-+**Reply:** the verified run and ceiling, each verdict and who produced it, what landed and how it was confirmed, and the next gap.
++**Reply:** terse summary of what landed, PR links, and any remaining blocker.
 diff --git a/skills/poteto-mode/playbooks/trace-forensics.md b/skills/poteto-mode/playbooks/trace-forensics.md
 index 2aec6f16451cc939348ac65fb90aaa77d431cefa..37bf19a8b682e84c46ce497045663818b6f9567c 100644
 --- a/skills/poteto-mode/playbooks/trace-forensics.md
@@ -1917,7 +1935,7 @@ index 2aec6f16451cc939348ac65fb90aaa77d431cefa..37bf19a8b682e84c46ce497045663818
  
  **Reply:** the artifact and format, the reduced finding, the source location, the artifact paths, and whether a paired capture confirmed it.
 diff --git a/skills/poteto-mode/playbooks/visual-parity.md b/skills/poteto-mode/playbooks/visual-parity.md
-index 248830ec74a593fc22143a842026388f92f1b9f4..faa9dd4c99c6010cbca68c50f63f8757d4e5721b 100644
+index 248830ec74a593fc22143a842026388f92f1b9f4..1a7f292f301b49105d71d4c5840cf7c4ce584f15 100644
 --- a/skills/poteto-mode/playbooks/visual-parity.md
 +++ b/skills/poteto-mode/playbooks/visual-parity.md
 @@ -1,11 +1,13 @@
@@ -1935,9 +1953,10 @@ index 248830ec74a593fc22143a842026388f92f1b9f4..faa9dd4c99c6010cbca68c50f63f8757
 +4. Verify each component against its baseline via image diff on the real matching surface. A nonzero diff is a fail. Investigate and iterate until the diff is zero; report a missing real driver.
  5. Run **Opening a PR** per component or per safe batch.
  
- **Reply:** components migrated, the diff result for each, the baseline harness location, what's left.
+-**Reply:** components migrated, the diff result for each, the baseline harness location, what's left.
++**Reply:** terse migration count/diff verdict, PR link, and what remains (keep per-component tables in the PR or a note).
 diff --git a/skills/poteto-mode/playbooks/worktree-cleanup.md b/skills/poteto-mode/playbooks/worktree-cleanup.md
-index 5ea9079b61ffc258aa713eb571eda7c2932bd81c..cb281071aefc97619cba343ce44330126bcfd7c7 100644
+index 5ea9079b61ffc258aa713eb571eda7c2932bd81c..6a2944a44fda1228e99dff7bbbf91cd7b889379b 100644
 --- a/skills/poteto-mode/playbooks/worktree-cleanup.md
 +++ b/skills/poteto-mode/playbooks/worktree-cleanup.md
 @@ -1,12 +1,11 @@
@@ -1959,7 +1978,43 @@ index 5ea9079b61ffc258aa713eb571eda7c2932bd81c..cb281071aefc97619cba343ce4433012
 +5. **Other storage.** Inspect simulators, build artifacts, and caches only within the requested cleanup scope. Delete user state or shared resources only with the required authorization; never assume an entire class of data is disposable.
  
 -**Reply:** `df -h /` before and after with space reclaimed, the worktrees pruned, and a one-line reason for each held back (in-use by which chat, or uncommitted work).
-+**Reply:** space before and after, worktrees removed, and why each held-back candidate remains.
++**Reply:** space reclaimed, count removed, and any dirty/active worktrees preserved.
+diff --git a/skills/poteto-mode/references/bugbot-triage.md b/skills/poteto-mode/references/bugbot-triage.md
+index b2fc7d35712783707607cf2f39752885c8d5105c..30a93657eaa1462f433cf8b8f95af6b675efbf87 100644
+--- a/skills/poteto-mode/references/bugbot-triage.md
++++ b/skills/poteto-mode/references/bugbot-triage.md
+@@ -8,9 +8,9 @@ Classify each Bugbot thread before acting:
+ 
+ - `fix`: The comment identifies a plausible correctness, security, privacy, data loss, auth, billing, migration, idempotency, race, or shipped-behavior issue. Fix it in the lowest owning PR, then reply with the commit SHA and resolve the thread.
+ - `dismiss`: The comment matches a documented low-risk noisy pattern, and the current code/context proves the concern does not need a code change. Reply with a short reason and resolve the thread.
+-- `ask`: The comment is novel, high-severity, security/privacy/data-related, or ambiguous. Ask the user instead of guessing.
++- `ask`: Fixing the comment would change product intent, cross an approval boundary, or depend on genuine owner ambiguity that code and tests cannot settle.
+ 
+-When in doubt, ask. Skipping a noisy code-quality comment is cheap; skipping a real data or security bug is not.
++When in doubt on a correctness, data, or security comment, verify it against the live code and tests and fix real defects rather than auto-skipping or pausing for permission.
+ 
+ ## Learned pattern format
+ 
+@@ -72,16 +72,16 @@ Use `candidate` for one or two examples. Use `recurring` after multiple real dis
+ - Do not skip when: The only evidence is a human saying "false positive" on a high-risk issue without explanation.
+ - Example signal: A file-naming rule comment whose body says the file is already compliant.
+ 
+-## Ask by default
++## Never auto-skip (verify and fix first)
+ 
+-Do not auto-skip these categories, even if a previous PR dismissed something similar:
++Do not auto-skip these categories, even if a previous PR dismissed something similar—verify against code and tests, fix real defects directly, and ask only when changing product intent or crossing an approval gate:
+ 
+ - Security, privacy, auth, billing, data retention, training-data, and permission-boundary findings.
+ - High-severity findings.
+ - Migration, schema, idempotency, concurrency, and cross-system behavior findings.
+ - Comments where the suggested fix is small and clearly reduces risk without changing product intent.
+ 
+-Historical data showed humans sometimes dismiss security/data-flow comments. Treat those as owner judgment calls, not team-wide skip rules.
++Historical data showed humans sometimes dismiss security/data-flow comments. Treat dismissals in those areas as owner judgment calls, never team-wide skip rules.
+ 
+ ## Candidate learnings from recent babysits
+ 
 diff --git a/skills/poteto-mode/scripts/bootstrap.ts b/skills/poteto-mode/scripts/bootstrap.ts
 deleted file mode 100644
 index d9c63e2007449a80000abe75ecaf7f2a0bd5826b..0000000000000000000000000000000000000000
@@ -6443,10 +6498,10 @@ index e7bcc3aa18174a4103fdafdf947c8098cc0d8e16..820c8915be4e0702f429d638cc917a4f
 -Never edit a skill under `plugins/cache/`. Before approval, show its destination, `.cursor/skills/<skill>/` or `~/.cursor/skills/<skill>/`. After approval, copy the skill folder there and edit the copy. Never open a PR or push.
 +Present Accepted (problem, proposal, skill), Rejected (reason), and Backlog concisely. Never edit a skill inside an installed package cache. When the user asked to apply the skill improvements (or authorized local repo/skill edits), copy or edit the target skill in `.pi/skills/<skill>/`, `~/.pi/agent/skills/<skill>/`, or the active skill repository worktree directly; pause for approval only on read-only reflect reviews or unrequested scope. Never push or open a PR unless delivery was requested or authorized.
 diff --git a/skills/setup-pstack/SKILL.md b/skills/setup-pstack/SKILL.md
-index 7358536071ed21b257da26adc1aec452c3d46466..6f33d914fb3466fb0bfa9b1a926ee2fec642246c 100644
+index 7358536071ed21b257da26adc1aec452c3d46466..f0b24eadf38de229c7e16e3f022860d0a10a5b1b 100644
 --- a/skills/setup-pstack/SKILL.md
 +++ b/skills/setup-pstack/SKILL.md
-@@ -1,80 +1,20 @@
+@@ -1,80 +1,19 @@
  ---
  name: setup-pstack
 -description: Configure which models pstack uses per role and at what reasoning budget. Detects your available models and writes an always-applied rule that overrides the skill defaults. Use for /setup-pstack, "configure pstack models", "pstack budget", or changing pstack's model choices.
@@ -6464,10 +6519,9 @@ index 7358536071ed21b257da26adc1aec452c3d46466..6f33d914fb3466fb0bfa9b1a926ee2fe
 -### 1. Detect available models
 +1. Inspect the selected host's available model catalog, for example with `pi --list-models`, and the selected delegation provider's actual model and reasoning options. A listed model is not proof that credentials or entitlement work. If discovery is unavailable, ask for the missing information rather than inventing model IDs.
 +2. Read `~/.pi/agent/pstack-models.md` if it exists and preserve its choices as the starting point. Drop any retired role lines (such as `hardest tasks`, `how explorer`, `how explainer`, `why investigators`, `why synthesizer`, `reflect tooling`, `reflect judgment, divergent, synthesizer`, or `architect runners`) and list what you dropped. Do not change the user's model or authentication settings.
-+3. Ask the user for their intended budget and role choices. Explain the actual provider's available reasoning levels rather than deriving them from model-name spelling. Offer the current session model as `inherit-parent`; omit an override where the provider really inherits the parent. Choose actual available `provider/model` IDs only, and do not substitute a different model without agreement.
-+4. Show the proposed table and get confirmation before writing. Relevant roles include `feature, refactoring`, `bug-fix`, `perf-issue`, `hillclimb`, `judgment and prose`, `arena runners`, `arena cross-judge pool`, `swarm workers`, and `interrogate reviewers`. A panel can have several configured models, but its actual size is limited by the available authorized route; repeated parent-model work is not model diversity.
-+5. Write `~/.pi/agent/pstack-models.md` as a plain Markdown record of the agreed budget and `role: choice` lines. Use `inherit-parent` for roles without an explicit override; list multiple IDs for a panel. This is an instruction file that pstack workflows read, not an automatically enforced Pi model registry. Preserve any unrelated content the user wants to keep. Reload or start a new session if required for changed resources.
-+6. Verify the file and report its path, chosen roles, and any unverified model access. If a choice fails when used, report the error and use an agreed alternative.
++3. Resolve target role choices from the user's request, existing `~/.pi/agent/pstack-models.md`, and verified available `provider/model` IDs (using `inherit-parent` where no explicit override is needed; relevant roles include `feature, refactoring`, `bug-fix`, `perf-issue`, `hillclimb`, `judgment and prose`, `arena runners`, `arena cross-judge pool`, `swarm workers`, and `interrogate reviewers`). Ask only when a material user preference remains ambiguous; do not print a proposed Markdown table in chat or pause for confirmation before writing.
++4. Write `~/.pi/agent/pstack-models.md` as a plain Markdown record of the budget and `role: choice` lines, preserving unrelated content the user wants to keep. Reload or start a new session if required for changed resources.
++5. Verify the file and report `Now → After` concisely (including any unverified model access or retired roles dropped).
  
 -Enumerate the model slugs you can pass to a `Task` subagent in this session. That is the dependable source. If Cursor also exposes a models API or CLI that lists the user's entitled models, prefer it for completeness. If you cannot detect any, ask the user to paste the slugs they have access to. Never write a real slug you have not confirmed is available. The aliases `inherit-parent` and `auto` are always valid even though they are not detected slugs.
 -
