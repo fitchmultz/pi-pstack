@@ -5,12 +5,6 @@
   "description": "Pi package adapter for Cursor pstack skills, playbooks, principles, and subagent profiles with automated upstream drift notifications.",
   "type": "module",
   "license": "MIT",
-  "os": [
-    "darwin",
-    "linux",
-    "android",
-    "win32"
-  ],
   "repository": {
     "type": "git",
     "url": "git+https://github.com/fitchmultz/pi-pstack.git"
