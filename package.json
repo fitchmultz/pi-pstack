@@ -77,7 +77,7 @@
     "node": ">=24.22.3 <25 || >=26.13.1"
   },
   "devDependencies": {
-    "@earendil-works/pi-coding-agent": "1.9.0",
+    "@earendil-works/pi-coding-agent": "1.9.1",
     "remark-cli": "12.0.1",
     "remark-validate-links": "13.1.0"
   },
